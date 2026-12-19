@@ -40,7 +40,9 @@ public class DenarEconomy extends JavaPlugin {
 		plugin = this;
 		createFolders();
 		createConfigs();
-		loadConfigs();
+		messageLoader.load(this);
+		coinLoader.loadCoins(new File(getDataFolder(), "coins.yml"));
+		dropLoader.load(new File(getDataFolder(), "drops.yml"));
 		ledger = Ledger.open(new File(getDataFolder(), "ledger.db"), getLogger(), AccountIds::frozen);
 		// Commits are not synced one by one; this bounds what an OS crash can roll back (see Ledger).
 		checkpoints = Bukkit.getScheduler().runTaskTimer(this, () -> ledger.checkpoint(),
@@ -82,7 +84,7 @@ public class DenarEconomy extends JavaPlugin {
 
 	
 	public void loadConfigs() {
-		messageLoader.load(new File(getDataFolder(), "messages.yml"));
+		messageLoader.reload();
 		coinLoader.loadCoins(new File(getDataFolder(), "coins.yml"));
 		dropLoader.load(new File(getDataFolder(), "drops.yml"));
 	}
@@ -99,8 +101,7 @@ public class DenarEconomy extends JavaPlugin {
 	public void createConfigs() {
 		String[] files = {
 				"coins.yml",
-				"drops.yml",
-				"messages.yml"
+				"drops.yml"
 				};
 		for(String s : files) {
 			File newConfigFile = new File(getDataFolder(), s);

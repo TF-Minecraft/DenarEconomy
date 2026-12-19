@@ -18,7 +18,8 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.io.TempDir;
 import net.tfminecraft.denareconomy.drop.Drop;
 import net.tfminecraft.denareconomy.loaders.DropLoader;
-import net.tfminecraft.denareconomy.loaders.MessageLoader;
+import net.tfminecraft.tlibs.feedback.MessageType;
+import net.tfminecraft.tlibs.feedback.SentMessages;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -190,15 +191,15 @@ class MoneyDropTest {
     when(first.getItemStack()).thenReturn(firstStack);
     // A broken adapter returning a null UUID must never spawn unlinked follow-up money.
     doReturn(first).when(money).spawnMoney(eq(sender), eq(origin), any(), eq(false));
-    try (var messages = mockStatic(MessageLoader.class)) {
+    try (SentMessages sent = SentMessages.record()) {
       money.dropItems(sender, origin, 2);
       verify(money, never()).spawnMoney(any(), any(), any(), eq(true));
       assertTrue(spawned.isEmpty());
       assertTrue(firstStack.getItemMeta().getPersistentDataContainer().isEmpty());
       if (playerDrop) {
-        messages.verify(() -> MessageLoader.send(player, "errors.item-chain-broken"));
+        sent.assertSent(player, MessageType.INFO, "Error: First money item not initialized.");
       } else {
-        messages.verifyNoInteractions();
+        sent.assertNothingSent();
       }
     }
   }

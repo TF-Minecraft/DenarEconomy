@@ -30,9 +30,12 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 
+import net.kyori.adventure.text.Component;
 import net.tfminecraft.tlibs.character.CharacterInfo;
 import net.tfminecraft.tlibs.character.CharacterRef;
 import net.tfminecraft.tlibs.character.Characters;
+import net.tfminecraft.tlibs.feedback.Arg;
+import net.tfminecraft.tlibs.feedback.MessageType;
 import net.tfminecraft.tlibs.utils.ParseUtils;
 import net.tfminecraft.denareconomy.DenarEconomy;
 import net.tfminecraft.denareconomy.api.Denars;
@@ -164,7 +167,7 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
         }
 
         if (!(sender instanceof Player)) {
-            MessageLoader.send(sender, "general.players-only");
+            MessageLoader.send(sender, "general.players-only", MessageType.ERROR);
             return false;
         }
 
@@ -214,11 +217,19 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
 
     private void handleReload(CommandSender sender) {
         if (!canReload(sender)) {
-            MessageLoader.send(sender, "errors.no-permission");
+            MessageLoader.send(sender, "errors.no-permission", MessageType.ERROR);
             return;
         }
         DenarEconomy.plugin.loadConfigs();
-        MessageLoader.send(sender, "general.reload-ok");
+        List<String> problems = MessageLoader.problems();
+        if (problems.isEmpty()) {
+            MessageLoader.requiredStaff(sender, "general.reload-ok");
+            return;
+        }
+        MessageLoader.requiredStaff(sender, "general.reload-problems", Arg.text("count", problems.size()));
+        for (String problem : problems) {
+            MessageLoader.requiredStaff(sender, "general.reload-problem", Arg.text("problem", problem));
+        }
     }
 
     private static boolean canReload(CommandSender sender) {
@@ -254,37 +265,37 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
      */
     private void handleGive(CommandSender sender, String[] args) {
         if (!canGive(sender)) {
-            MessageLoader.send(sender, "errors.no-permission");
+            MessageLoader.send(sender, "errors.no-permission", MessageType.ERROR);
             return;
         }
         if (args.length < 3 || args.length > 4) {
-            MessageLoader.send(sender, "errors.give-usage");
+            MessageLoader.send(sender, "errors.give-usage", MessageType.USAGE);
             return;
         }
 
         long cents = parseCents(args[2]);
         if (cents == 0) {
-            MessageLoader.send(sender, "errors.invalid-amount");
+            MessageLoader.send(sender, "errors.invalid-amount", MessageType.ERROR);
             return;
         }
 
         Accounts account = args.length == 4 ? parseAccount(args[3]) : Accounts.BANK;
         if (account == null) {
-            MessageLoader.send(sender, "errors.give-usage");
+            MessageLoader.send(sender, "errors.give-usage", MessageType.USAGE);
             return;
         }
 
         String name = args[1];
         Optional<CharacterRef> character = playing(name);
         if (character.isEmpty()) {
-            MessageLoader.send(sender, "errors.unknown-player", "player", name);
+            MessageLoader.send(sender, "errors.unknown-player", MessageType.ERROR, Arg.text("player", name));
             return;
         }
 
         String accountName = account.name().toLowerCase();
         String target = account == Accounts.BANK ? Denars.bank(character.get()) : Denars.pouch(character.get());
         if (Denars.transfer(MoneyManager.once("give"), "staff:give", Denars.MINT, target, cents) != Result.APPLIED) {
-            MessageLoader.send(sender, "errors.give-failed", "player", name);
+            MessageLoader.send(sender, "errors.give-failed", MessageType.ERROR, Arg.text("player", name));
             return;
         }
         completionDirty = true;
@@ -292,8 +303,10 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
         BigDecimal amount = MoneyManager.denars(cents);
         DenarEconomy.plugin.getLogger().info(sender.getName() + " gave " + amount + " to " + name
                 + " (character " + character.get().characterId() + ") " + accountName);
-        MessageLoader.send(sender, "give.sent", "amount", amount, "player", name, "account", accountName);
-        MessageLoader.send(Bukkit.getPlayerExact(name), "give.received", "amount", amount, "account", accountName);
+        MessageLoader.requiredStaff(sender, "give.sent",
+                Arg.text("amount", amount), Arg.text("player", name), Arg.text("account", accountName));
+        MessageLoader.send(Bukkit.getPlayerExact(name), "give.received", MessageType.REWARD,
+                Arg.text("amount", amount), Arg.text("account", accountName));
     }
 
     private static Accounts parseAccount(String token) {
@@ -310,17 +323,19 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
      */
     private void handleLegacy(CommandSender sender, String[] args) {
         if (!canAdminister(sender)) {
-            MessageLoader.send(sender, "errors.no-permission");
+            MessageLoader.send(sender, "errors.no-permission", MessageType.ERROR);
             return;
         }
         LegacyMigration migration = new LegacyMigration(DenarEconomy.getLedger(),
                 DenarEconomy.plugin.getDataFolder(), DenarEconomy.plugin.getLogger());
         Map<UUID, LegacyMigration.Unclaimed> unclaimed = migration.unclaimed();
         if (args.length == 1) {
-            MessageLoader.send(sender, "legacy.header", "count", unclaimed.size());
-            unclaimed.forEach((account, money) -> MessageLoader.send(sender, "legacy.entry",
-                    "account", account, "name", String.valueOf(Bukkit.getOfflinePlayer(account).getName()),
-                    "pouch", MoneyManager.denars(money.pouch()), "bank", MoneyManager.denars(money.bank())));
+            MessageLoader.send(sender, "legacy.header", MessageType.STAFF, Arg.text("count", unclaimed.size()));
+            unclaimed.forEach((account, money) -> MessageLoader.send(sender, "legacy.entry", MessageType.STAFF,
+                    Arg.text("account", account),
+                    Arg.text("name", String.valueOf(Bukkit.getOfflinePlayer(account).getName())),
+                    Arg.text("pouch", MoneyManager.denars(money.pouch())),
+                    Arg.text("bank", MoneyManager.denars(money.bank()))));
             return;
         }
         UUID account;
@@ -332,97 +347,117 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
             account = UUID.fromString(args[2]);
             characterId = UUID.fromString(args[3]);
         } catch (IllegalArgumentException ex) {
-            MessageLoader.send(sender, "legacy.usage");
+            MessageLoader.send(sender, "legacy.usage", MessageType.USAGE);
             return;
         }
         Optional<CharacterRef> character = Characters.info(characterId).map(CharacterInfo::ref)
                 .filter(ref -> ref.ownerId().equals(account));
         if (character.isEmpty()) {
-            MessageLoader.send(sender, "legacy.not-owner", "character", characterId, "account", account);
+            MessageLoader.send(sender, "legacy.not-owner", MessageType.ERROR,
+                    Arg.text("character", characterId), Arg.text("account", account));
             return;
         }
         if (!unclaimed.containsKey(account)) {
-            MessageLoader.send(sender, "legacy.nothing", "account", account);
+            MessageLoader.send(sender, "legacy.nothing", MessageType.ERROR, Arg.text("account", account));
             return;
         }
         Result result = migration.claim(account, character.get());
         if (result != Result.APPLIED) {
-            MessageLoader.send(sender, "legacy.failed", "account", account, "result", result);
+            MessageLoader.send(sender, "legacy.failed", MessageType.ERROR,
+                    Arg.text("account", account), Arg.text("result", result));
             return;
         }
         completionDirty = true;
         DenarEconomy.plugin.getLogger().info(sender.getName() + " assigned legacy money of " + account
                 + " to character " + characterId);
-        MessageLoader.send(sender, "legacy.assigned", "account", account, "character", characterId);
+        MessageLoader.requiredStaff(sender, "legacy.assigned",
+                Arg.text("account", account), Arg.text("character", characterId));
     }
 
     /** /deco history [player]: the latest postings of a current character. */
     private void handleHistory(CommandSender sender, String[] args) {
         if (args.length > 1 && !canAdminister(sender)) {
-            MessageLoader.send(sender, "errors.no-permission");
+            MessageLoader.send(sender, "errors.no-permission", MessageType.ERROR);
             return;
         }
         if (args.length == 1 && !(sender instanceof Player)) {
-            MessageLoader.send(sender, "general.players-only");
+            MessageLoader.send(sender, "general.players-only", MessageType.ERROR);
             return;
         }
         String name = args.length > 1 ? args[1] : sender.getName();
         Optional<CharacterRef> character = playing(name);
         if (character.isEmpty()) {
-            MessageLoader.send(sender, "errors.unknown-player", "player", name);
+            MessageLoader.send(sender, "errors.unknown-player", MessageType.ERROR, Arg.text("player", name));
             return;
         }
         String pouch = Denars.pouch(character.get());
         String bank = Denars.bank(character.get());
         List<Ledger.Posting> postings = DenarEconomy.getLedger().history(List.of(pouch, bank), HISTORY_LIMIT);
-        MessageLoader.send(sender, "history.header", "player", name, "count", postings.size());
+        MessageLoader.send(sender, "history.header", MessageType.LIST,
+                Arg.text("player", name), Arg.text("count", postings.size()));
         showPostings(sender, pouch, postings);
     }
 
     /** One line per posting, naming the pouch or bank each change touched. */
     private static void showPostings(CommandSender sender, String pouch, List<Ledger.Posting> postings) {
         for (Ledger.Posting posting : postings) {
-            List<String> changes = new ArrayList<>();
-            posting.legs().forEach((account, cents) -> changes.add(MessageLoader.get("history.change",
-                    "account", account.equals(pouch) ? "pouch" : "bank",
-                    "amount", (cents > 0 ? "+" : "") + MoneyManager.denars(cents))));
-            MessageLoader.send(sender, "history.entry", "time", HISTORY_TIME.format(Instant.ofEpochMilli(posting.created())),
-                    "reason", posting.reason(), "changes", String.join(", ", changes));
+            Component changes = Component.empty();
+            boolean first = true;
+            for (Map.Entry<String, Long> leg : posting.legs().entrySet()) {
+                if (!first) {
+                    changes = changes.append(Component.text(", "));
+                }
+                first = false;
+                String account = leg.getKey().equals(pouch) ? "pouch" : "bank";
+                String amount = (leg.getValue() > 0 ? "+" : "") + MoneyManager.denars(leg.getValue());
+                changes = changes.append(MessageLoader.message("history.change", MessageType.INFO,
+                        Arg.text("account", account), Arg.text("amount", amount)).component());
+            }
+            MessageLoader.send(sender, "history.entry", MessageType.LIST,
+                    Arg.text("time", HISTORY_TIME.format(Instant.ofEpochMilli(posting.created()))),
+                    Arg.text("reason", posting.reason()),
+                    Arg.component("changes", changes));
         }
     }
 
     /** /deco account <character name|id>: both balances and the latest postings of any character. */
     private void handleAccount(CommandSender sender, String[] args) {
         if (!canAdminister(sender)) {
-            MessageLoader.send(sender, "errors.no-permission");
+            MessageLoader.send(sender, "errors.no-permission", MessageType.ERROR);
             return;
         }
         if (args.length < 2) {
-            MessageLoader.send(sender, "account.usage");
+            MessageLoader.send(sender, "account.usage", MessageType.USAGE);
             return;
         }
         // Most character names have a space.
         String name = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
         List<CharacterInfo> matches = findCharacters(name);
         if (matches.isEmpty()) {
-            MessageLoader.send(sender, "account.unknown", "character", name);
+            MessageLoader.send(sender, "account.unknown", MessageType.ERROR, Arg.text("character", name));
             return;
         }
         if (matches.size() > 1) {
-            MessageLoader.send(sender, "account.several", "count", matches.size(), "character", name);
+            MessageLoader.send(sender, "account.several", MessageType.INFO,
+                    Arg.text("count", matches.size()), Arg.text("character", name));
             for (CharacterInfo match : matches) {
-                MessageLoader.send(sender, "account.match", "id", match.ref().characterId(), "name", match.name(),
-                        "status", match.status());
+                MessageLoader.send(sender, "account.match", MessageType.STAFF,
+                        Arg.text("id", match.ref().characterId()),
+                        Arg.text("name", match.name()),
+                        Arg.text("status", match.status()));
             }
             return;
         }
         CharacterInfo info = matches.getFirst();
         String pouch = Denars.pouch(info.ref());
         String bank = Denars.bank(info.ref());
-        MessageLoader.send(sender, "account.header", "name", info.name(), "status", info.status(),
-                "id", info.ref().characterId());
-        MessageLoader.send(sender, "account.balances", "pouch", MoneyManager.denars(Denars.balance(pouch)),
-                "bank", MoneyManager.denars(Denars.balance(bank)));
+        MessageLoader.send(sender, "account.header", MessageType.STAFF,
+                Arg.text("name", info.name()),
+                Arg.text("status", info.status()),
+                Arg.text("id", info.ref().characterId()));
+        MessageLoader.send(sender, "account.balances", MessageType.STAFF,
+                Arg.text("pouch", MoneyManager.denars(Denars.balance(pouch))),
+                Arg.text("bank", MoneyManager.denars(Denars.balance(bank))));
         showPostings(sender, pouch, DenarEconomy.getLedger().history(List.of(pouch, bank), HISTORY_LIMIT));
     }
 
@@ -451,11 +486,11 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
      */
     private void handleMove(CommandSender sender, String[] args) {
         if (!canAdminister(sender)) {
-            MessageLoader.send(sender, "errors.no-permission");
+            MessageLoader.send(sender, "errors.no-permission", MessageType.ERROR);
             return;
         }
         if (args.length < 5) {
-            MessageLoader.send(sender, "move.usage");
+            MessageLoader.send(sender, "move.usage", MessageType.USAGE);
             return;
         }
         String from = args[1];
@@ -464,7 +499,7 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
             try {
                 AccountIds.parse(account);
             } catch (IllegalArgumentException ex) {
-                MessageLoader.send(sender, "move.bad-account", "account", account);
+                MessageLoader.send(sender, "move.bad-account", MessageType.ERROR, Arg.text("account", account));
                 return;
             }
         }
@@ -475,41 +510,43 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
             cents = 0;
         }
         if (cents <= 0) {
-            MessageLoader.send(sender, "errors.invalid-amount");
+            MessageLoader.send(sender, "errors.invalid-amount", MessageType.ERROR);
             return;
         }
         long held = Denars.balance(from);
         if (from.startsWith("guild:") && held < cents) {
-            MessageLoader.send(sender, "move.guild-short", "account", from, "balance", MoneyManager.denars(held));
+            MessageLoader.send(sender, "move.guild-short", MessageType.ERROR,
+                    Arg.text("account", from), Arg.text("balance", MoneyManager.denars(held)));
             return;
         }
         String note = String.join(" ", Arrays.copyOfRange(args, 4, args.length));
         String opId = "staff:move:" + UUID.randomUUID();
         Result result = Denars.transfer(opId, "staff:move " + note, from, to, cents);
         if (result != Result.APPLIED) {
-            MessageLoader.send(sender, "move.failed", "result", result);
+            MessageLoader.send(sender, "move.failed", MessageType.ERROR, Arg.text("result", result));
             return;
         }
         completionDirty = true;
         BigDecimal amount = MoneyManager.denars(cents);
         DenarEconomy.plugin.getLogger().info(sender.getName() + " moved " + amount + " from " + from + " to " + to
                 + " (" + opId + "): " + note);
-        MessageLoader.send(sender, "move.moved", "amount", amount, "from", from, "to", to);
+        MessageLoader.requiredStaff(sender, "move.moved",
+                Arg.text("amount", amount), Arg.text("from", from), Arg.text("to", to));
     }
 
     private void handleBalTop(Player p) {
         int limit = 20;
         List<BalTopEntry> topList = Database.getTopBalances(limit);
 
-        MessageLoader.send(p, "baltop.header", "limit", limit);
+        MessageLoader.send(p, "baltop.header", MessageType.LIST, Arg.text("limit", limit));
         int rank = 1;
         for (BalTopEntry entry : topList) {
-            MessageLoader.send(p, "baltop.entry",
-                "rank", rank++,
-                "name", entry.getName(),
-                "amount", String.format("%.2f", entry.getTotal()));
+            MessageLoader.send(p, "baltop.entry", MessageType.LIST,
+                Arg.text("rank", rank++),
+                Arg.text("name", entry.getName()),
+                Arg.text("amount", String.format("%.2f", entry.getTotal())));
         }
-        MessageLoader.send(p, "baltop.footer");
+        MessageLoader.send(p, "baltop.footer", MessageType.LIST);
     }
 
 
@@ -518,20 +555,22 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
         if (character.isEmpty()) {
             return;
         }
-        MessageLoader.send(p, "balance.pouch", "amount", MoneyManager.denars(Denars.balance(Denars.pouch(character.get()))));
-        MessageLoader.send(p, "balance.bank", "amount", MoneyManager.denars(Denars.balance(Denars.bank(character.get()))));
+        MessageLoader.send(p, "balance.pouch", MessageType.INFO,
+                Arg.text("amount", MoneyManager.denars(Denars.balance(Denars.pouch(character.get())))));
+        MessageLoader.send(p, "balance.bank", MessageType.INFO,
+                Arg.text("amount", MoneyManager.denars(Denars.balance(Denars.bank(character.get())))));
     }
 
     private void handlePay(Player p, String[] args) {
         if (args.length < 2) {
-            MessageLoader.send(p, "errors.no-amount");
+            MessageLoader.send(p, "errors.no-amount", MessageType.ERROR);
             return;
         }
 
         long cents = parseCents(args[1]);
 
         if (cents == 0) {
-            MessageLoader.send(p, "errors.invalid-amount");
+            MessageLoader.send(p, "errors.invalid-amount", MessageType.ERROR);
             return;
         }
 
@@ -540,14 +579,14 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
 
     private void handleToItem(Player p, String[] args) {
         if (args.length < 2) {
-            MessageLoader.send(p, "errors.no-amount");
+            MessageLoader.send(p, "errors.no-amount", MessageType.ERROR);
             return;
         }
 
         Double amount = ParseUtils.parseDouble(args[1]);
 
         if (!ParseUtils.isPositive(amount) || !Double.isFinite(amount)) {
-            MessageLoader.send(p, "errors.invalid-amount");
+            MessageLoader.send(p, "errors.invalid-amount", MessageType.ERROR);
             return;
         }
 
@@ -557,11 +596,11 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
         if (args.length >= 3) {
             Coin coin = resolveToItemCoin(args[2]);
             if (coin == null) {
-                MessageLoader.send(p, "errors.unknown-coin");
+                MessageLoader.send(p, "errors.unknown-coin", MessageType.ERROR);
                 return;
             }
             if (amount != Math.floor(amount)) {
-                MessageLoader.send(p, "errors.invalid-count");
+                MessageLoader.send(p, "errors.invalid-count", MessageType.ERROR);
                 return;
             }
             long count = Math.round(amount);
@@ -570,7 +609,7 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
         } else {
             cents = parseCents(args[1]);
             if (cents == 0) {
-                MessageLoader.send(p, "errors.invalid-amount");
+                MessageLoader.send(p, "errors.invalid-amount", MessageType.ERROR);
                 return;
             }
             // A one-cent floor requires an exact plan, unlike world drops with a custom total value.
@@ -578,7 +617,7 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
         }
 
         if (items.isEmpty()) {
-            MessageLoader.send(p, "errors.coins-unavailable");
+            MessageLoader.send(p, "errors.coins-unavailable", MessageType.ERROR);
             return;
         }
 
@@ -636,14 +675,14 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
         if (event.isCancelled()) return;
 
         if (args.length < 2) {
-            MessageLoader.send(p, "errors.no-amount");
+            MessageLoader.send(p, "errors.no-amount", MessageType.ERROR);
             return;
         }
 
         long cents = parseCents(args[1]);
 
         if (cents == 0) {
-            MessageLoader.send(p, "errors.invalid-amount");
+            MessageLoader.send(p, "errors.invalid-amount", MessageType.ERROR);
             return;
         }
 
@@ -657,12 +696,16 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
             return;
         }
 
-        MessageLoader.send(p, "bank.header");
-        MessageLoader.send(p, "bank.action", "action", MessageLoader.get(deposit ? "bank.deposited" : "bank.withdrew"),
-                "amount", MoneyManager.denars(cents));
-        MessageLoader.send(p, "bank.new-bank", "amount", MoneyManager.denars(Denars.balance(bank)));
-        MessageLoader.send(p, "bank.new-pouch", "amount", MoneyManager.denars(Denars.balance(pouch)));
-        MessageLoader.send(p, "bank.footer");
+        MessageLoader.send(p, "bank.header", MessageType.LIST);
+        Component action = MessageLoader.message(deposit ? "bank.deposited" : "bank.withdrew", MessageType.INFO).component();
+        MessageLoader.send(p, "bank.action", MessageType.INFO,
+                Arg.component("action", action),
+                Arg.text("amount", MoneyManager.denars(cents)));
+        MessageLoader.send(p, "bank.new-bank", MessageType.INFO,
+                Arg.text("amount", MoneyManager.denars(Denars.balance(bank))));
+        MessageLoader.send(p, "bank.new-pouch", MessageType.INFO,
+                Arg.text("amount", MoneyManager.denars(Denars.balance(pouch))));
+        MessageLoader.send(p, "bank.footer", MessageType.LIST);
         p.playSound(p, Sound.BLOCK_NOTE_BLOCK_CHIME, 1f, 1f);
     }
 
@@ -687,7 +730,7 @@ public class CommandManager implements CommandExecutor, TabCompleter, Listener {
     }
 
     private void sendError(Player p) {
-        MessageLoader.send(p, "general.unknown-subcommand");
+        MessageLoader.send(p, "general.unknown-subcommand", MessageType.ERROR);
     }
 
     @Override
