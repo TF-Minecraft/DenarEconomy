@@ -22,6 +22,8 @@ import net.tfminecraft.denareconomy.testing.FakeIdentity;
 import net.tfminecraft.denareconomy.testing.Money;
 import net.tfminecraft.tlibs.TLibs;
 import net.tfminecraft.tlibs.character.CharacterRef;
+import net.tfminecraft.tlibs.feedback.MessageType;
+import net.tfminecraft.tlibs.feedback.SentMessages;
 import net.tfminecraft.tlibs.objects.api.ItemAPI;
 import org.bukkit.*;
 import org.bukkit.entity.*;
@@ -48,7 +50,7 @@ class MoneyManagerTest {
   DenarEconomy previous;
   List<Coin> previousCoins;
   Map<Material, Drop> previousDrops;
-  MockedStatic<MessageLoader> messages;
+  SentMessages sent;
 
   @BeforeEach
   void setup() {
@@ -69,7 +71,7 @@ class MoneyManagerTest {
     identity = FakeIdentity.register();
     character = identity.play(player);
     money = spy(new MoneyManager());
-    messages = mockStatic(MessageLoader.class);
+    sent = SentMessages.record();
     previousCoins = new ArrayList<>(CoinLoader.coins);
     previousDrops = new HashMap<>(DropLoader.drops);
     CoinLoader.coins.clear();
@@ -78,7 +80,7 @@ class MoneyManagerTest {
 
   @AfterEach
   void cleanup() {
-    messages.close();
+    sent.close();
     Money.close();
     CoinLoader.coins.clear();
     CoinLoader.coins.addAll(previousCoins);
@@ -134,7 +136,7 @@ class MoneyManagerTest {
     runConversion("0.15");
     assertEquals(100, pouch());
     verify(player.getInventory(), never()).addItem(any(ItemStack[].class));
-    messages.verify(() -> MessageLoader.send(player, "errors.coins-unavailable"));
+    sent.assertSent(player, MessageType.ERROR, "That sum cannot be counted out in coin. Your pouch has not been charged.");
   }
 
   @Test
@@ -148,7 +150,7 @@ class MoneyManagerTest {
       runConversion("1.10");
       assertEquals(500, pouch());
       verify(player.getInventory(), never()).addItem(any(ItemStack[].class));
-      messages.verify(() -> MessageLoader.send(player, "errors.coins-unavailable"));
+      sent.assertSent(player, MessageType.ERROR, "That sum cannot be counted out in coin. Your pouch has not been charged.");
       verify(MMOItems.plugin).getItem("MATERIAL", "ABSENT");
     } finally {
       MMOItems.plugin = previousMmoItems;
@@ -188,14 +190,18 @@ class MoneyManagerTest {
     assertEquals(Optional.of(character), money.holder(player));
     identity.stop(player);
     assertEquals(Optional.empty(), money.holder(player));
-    messages.verify(() -> MessageLoader.send(player, "errors.no-character"));
+    sent.assertSent(player, MessageType.ERROR, "You carry no purse until you take up a character.");
     Money.close();
     assertEquals(Optional.empty(), money.holder(player));
-    messages.verify(() -> MessageLoader.send(player, "errors.ledger-unavailable"));
+    sent.assertSent(player, MessageType.ERROR, "The bankers' ledger is closed. Nothing has changed.");
     MoneyManager.refusal(player, Result.REFUSED, "errors.not-enough-bank");
     MoneyManager.refusal(player, Result.CONFLICT, "errors.not-enough-bank");
-    messages.verify(() -> MessageLoader.send(player, "errors.not-enough-bank"));
-    messages.verify(() -> MessageLoader.send(player, "errors.ledger-unavailable"), times(2));
+    sent.assertSent(player, MessageType.ERROR, "The banker finds too little in your account.");
+    assertEquals(
+        2,
+        sent.all().stream()
+            .filter(s -> s.message().plain().equals("The bankers' ledger is closed. Nothing has changed."))
+            .count());
     assertEquals(new BigDecimal("12.34"), MoneyManager.denars(1234));
     assertTrue(MoneyManager.once("pay").startsWith("pay:"));
     assertNotEquals(MoneyManager.once("pay"), MoneyManager.once("pay"));
@@ -211,11 +217,11 @@ class MoneyManagerTest {
       money.pay(player, 600);
       assertEquals(500, pouch());
       verifyNoInteractions(scheduler);
-      messages.verify(() -> MessageLoader.send(player, "errors.not-enough-pouch"));
+      sent.assertSent(player, MessageType.ERROR, "Your pouch does not hold that much.");
       identity.stop(player);
       money.pay(player, 100);
       verifyNoInteractions(scheduler);
-      messages.verify(() -> MessageLoader.send(player, "errors.no-character"));
+      sent.assertSent(player, MessageType.ERROR, "You carry no purse until you take up a character.");
     }
   }
 
@@ -229,7 +235,7 @@ class MoneyManagerTest {
       money.pay(player, 300);
       assertEquals(500, pouch());
       verifyNoInteractions(scheduler);
-      messages.verify(() -> MessageLoader.send(player, "errors.coins-unavailable"));
+      sent.assertSent(player, MessageType.ERROR, "That sum cannot be counted out in coin. Your pouch has not been charged.");
     }
   }
 
@@ -391,7 +397,7 @@ class MoneyManagerTest {
     assertTrue(event.isCancelled());
     verify(item).remove();
     assertEquals(30, pouch());
-    messages.verify(() -> MessageLoader.send(player, "money.earned", "amount", new BigDecimal("0.30")));
+    sent.assertSent(player, MessageType.REWARD, "+0.30d");
     assertTrue(
         MoneyManager.class
             .getMethod("pickupCoinWithFullInventory", PlayerAttemptPickupItemEvent.class)
@@ -422,11 +428,8 @@ class MoneyManagerTest {
     verify(item).remove();
     assertEquals(27, pouch());
     assertEquals(3, Denars.balance(holding));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                player, "money.earned-taxed", "amount", new BigDecimal("0.27"), "tax", new BigDecimal("0.03")));
-    messages.verify(() -> MessageLoader.send(eq(player), eq("money.tax"), any(Object[].class)), never());
+    sent.assertSent(player, MessageType.REWARD, "+0.27d (after 0.03d tax)");
+    assertTrue(sent.all().stream().noneMatch(s -> s.message().plain().contains("in tax")));
 
     // The zero-value companions of a payout are simply removed.
     ItemStack companion = new ItemStack(Material.GOLD_NUGGET, 3);
@@ -465,9 +468,10 @@ class MoneyManagerTest {
     first.setItemMeta(meta);
     money.pickupCoin(new EntityPickupItemEvent(player, coinEntity(first), 0));
     assertEquals(1357, pouch());
-    messages.verify(
-        () -> MessageLoader.send(eq(player), eq("money.earned-taxed"), any(Object[].class)), times(1));
-    messages.verify(() -> MessageLoader.send(eq(player), eq("money.earned"), any(Object[].class)), never());
+    assertEquals(
+        1,
+        sent.all().stream().filter(s -> s.message().plain().contains("tax)")).count());
+    assertTrue(sent.all().stream().noneMatch(s -> s.message().plain().equals("+7.00d")));
   }
 
   @Test
@@ -545,7 +549,11 @@ class MoneyManagerTest {
     Coin blocked = coin("v.gold_nugget", .1, false);
     doReturn(blocked).when(money).getCoin(stack);
     money.toPouch(player);
-    messages.verify(() -> MessageLoader.send(player, "errors.no-coin-in-hand"), times(4));
+    assertEquals(
+        4,
+        sent.all().stream()
+            .filter(s -> s.message().plain().equals("Hold coins to put them in your pouch."))
+            .count());
     verify(inventory, never()).setItemInMainHand(any());
 
     Coin gold = coin("v.gold_nugget", .1, true);
@@ -554,7 +562,7 @@ class MoneyManagerTest {
     worldPayout.getPersistentDataContainer().set(key("worldPayout"), PersistentDataType.BYTE, (byte) 1);
     stack.setItemMeta(worldPayout);
     money.toPouch(player);
-    messages.verify(() -> MessageLoader.send(player, "errors.world-payout"));
+    sent.assertSent(player, MessageType.ERROR, "Drop that coin and pick it up.");
     assertEquals(0, pouch());
     worldPayout.getPersistentDataContainer().remove(key("worldPayout"));
     stack.setItemMeta(worldPayout);
@@ -562,7 +570,11 @@ class MoneyManagerTest {
     emptyValue.getPersistentDataContainer().set(key("customValue"), PersistentDataType.DOUBLE, 0.);
     stack.setItemMeta(emptyValue);
     money.toPouch(player);
-    messages.verify(() -> MessageLoader.send(player, "errors.no-coin-in-hand"), times(5));
+    assertEquals(
+        5,
+        sent.all().stream()
+            .filter(s -> s.message().plain().equals("Hold coins to put them in your pouch."))
+            .count());
     assertEquals(0, pouch());
 
     ItemMeta priced = stack.getItemMeta();
@@ -570,7 +582,7 @@ class MoneyManagerTest {
     stack.setItemMeta(priced);
     identity.stop(player);
     money.toPouch(player);
-    messages.verify(() -> MessageLoader.send(player, "errors.no-character"));
+    sent.assertSent(player, MessageType.ERROR, "You carry no purse until you take up a character.");
     identity.start(player, character);
     List<Long> pouchWhenSaved = new ArrayList<>();
     doAnswer(invocation -> pouchWhenSaved.add(pouch())).when(player).saveData();
@@ -581,7 +593,7 @@ class MoneyManagerTest {
     order.verify(player).saveData();
     assertEquals(List.of(0L), pouchWhenSaved, "The emptied hand is saved before the credit");
     verify(player).playSound(player, Sound.BLOCK_NOTE_BLOCK_CHIME, 1f, 1f);
-    messages.verify(() -> MessageLoader.send(player, "money.earned", "amount", new BigDecimal("4.50")));
+    sent.assertSent(player, MessageType.REWARD, "+4.50d");
 
     ItemStack face = new ItemStack(Material.GOLD_NUGGET, 3);
     when(inventory.getItemInMainHand()).thenReturn(face);
@@ -596,7 +608,7 @@ class MoneyManagerTest {
     verify(inventory).setItemInMainHand(face);
     verify(player, times(4)).saveData();
     assertEquals(Long.MAX_VALUE, pouch());
-    messages.verify(() -> MessageLoader.send(player, "errors.ledger-unavailable"));
+    sent.assertSent(player, MessageType.ERROR, "The bankers' ledger is closed. Nothing has changed.");
   }
 
   @Test

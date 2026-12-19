@@ -24,6 +24,8 @@ import net.tfminecraft.denareconomy.testing.Money;
 import net.tfminecraft.tlibs.character.CharacterRef;
 import net.tfminecraft.tlibs.character.CharacterStatus;
 import net.tfminecraft.tlibs.character.Characters;
+import net.tfminecraft.tlibs.feedback.MessageType;
+import net.tfminecraft.tlibs.feedback.SentMessages;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.command.Command;
@@ -54,7 +56,7 @@ class CommandManagerTest {
   private Logger logger;
   private final List<PlayerBankPulseEvent> pulses = new java.util.ArrayList<>();
   private MockedStatic<DenarEconomy> economy;
-  private MockedStatic<MessageLoader> messages;
+  private SentMessages sent;
   private MockedStatic<CoinLoader> coins;
   private DenarEconomy previousPlugin;
 
@@ -75,7 +77,7 @@ class CommandManagerTest {
     when(money.holder(any())).thenCallRealMethod();
     economy = mockStatic(DenarEconomy.class, CALLS_REAL_METHODS);
     economy.when(DenarEconomy::getMoneyManager).thenReturn(money);
-    messages = mockStatic(MessageLoader.class);
+    sent = SentMessages.record();
     coins = mockStatic(CoinLoader.class);
     server
         .getPluginManager()
@@ -90,7 +92,7 @@ class CommandManagerTest {
   @AfterEach
   void tearDown() {
     coins.close();
-    messages.close();
+    sent.close();
     economy.close();
     Money.close();
     MockBukkit.unmock();
@@ -109,10 +111,14 @@ class CommandManagerTest {
   void dispatchRejectsConsoleAndUnknownCommandsAndOpensPouch() {
     CommandSender console = server.getConsoleSender();
     assertFalse(commands.onCommand(console, deco, "deco", new String[] {"bal"}));
-    messages.verify(() -> MessageLoader.send(console, "general.players-only"));
+    sent.assertSent(console, MessageType.ERROR, "Only players can use this command.");
     assertFalse(run());
     assertTrue(run("unknown"));
-    messages.verify(() -> MessageLoader.send(player, "general.unknown-subcommand"), times(2));
+    assertEquals(
+        2,
+        sent.all().stream()
+            .filter(s -> s.to().equals(player) && s.message().plain().equals("Unknown subcommand or wrong usage."))
+            .count());
     assertTrue(commands.onCommand(player, command("pouch"), "pouch", new String[0]));
     verify(money).showPouch(player);
     assertFalse(commands.onCommand(player, command("other"), "other", new String[] {"bal"}));
@@ -121,7 +127,7 @@ class CommandManagerTest {
   @Test
   void reloadAllowsConsoleOperatorsAndPermissionButRejectsUnprivilegedPlayers() {
     assertTrue(run("reload"));
-    messages.verify(() -> MessageLoader.send(player, "errors.no-permission"));
+    sent.assertSent(player, MessageType.ERROR, "You don't have permission to do that.");
     player.addAttachment(MockBukkit.createMockPlugin(), "denareconomy.reload", true);
     assertTrue(run("reload"));
     PlayerMock op = server.addPlayer("Op");
@@ -130,7 +136,13 @@ class CommandManagerTest {
     CommandSender console = server.getConsoleSender();
     assertTrue(commands.onCommand(console, deco, "deco", new String[] {"reload"}));
     verify(DenarEconomy.plugin, times(3)).loadConfigs();
-    messages.verify(() -> MessageLoader.send(console, "general.reload-ok"));
+    sent.assertSent(console, MessageType.STAFF, "Reloaded coins, drops, and messages.");
+    try (var loader = mockStatic(MessageLoader.class, CALLS_REAL_METHODS)) {
+      loader.when(MessageLoader::problems).thenReturn(List.of("bad.key: problem"));
+      assertTrue(commands.onCommand(console, deco, "deco", new String[] {"reload"}));
+    }
+    sent.assertSent(console, MessageType.STAFF, "Reloaded, but messages.yml has 1 problem(s):");
+    sent.assertSent(console, MessageType.STAFF, "- bad.key: problem");
   }
 
   @Test
@@ -138,10 +150,8 @@ class CommandManagerTest {
     Money.fund(Denars.pouch(character), 1000);
     Money.fund(Denars.bank(character), 2050);
     assertTrue(run("bal"));
-    messages.verify(
-        () -> MessageLoader.send(player, "balance.pouch", "amount", new BigDecimal("10.00")));
-    messages.verify(
-        () -> MessageLoader.send(player, "balance.bank", "amount", new BigDecimal("20.50")));
+    sent.assertSent(player, MessageType.INFO, "Current Pouch Balance: 10.00d");
+    sent.assertSent(player, MessageType.INFO, "Current Bank Balance: 20.50d");
   }
 
   @Test
@@ -152,12 +162,16 @@ class CommandManagerTest {
     run("toitem", "1");
     when(money.amountToItems(1, 0, .01)).thenReturn(List.of(new ItemStack(Material.GOLD_NUGGET)));
     run("toitem", "1");
-    messages.verify(() -> MessageLoader.send(player, "errors.no-character"), times(3));
+    assertEquals(
+        3,
+        sent.all().stream()
+            .filter(s -> s.message().plain().equals("You carry no purse until you take up a character."))
+            .count());
     assertTrue(pulses.isEmpty());
     identity.play(player);
     Money.close();
     run("withdraw", "1");
-    messages.verify(() -> MessageLoader.send(player, "errors.ledger-unavailable"));
+    sent.assertSent(player, MessageType.ERROR, "The bankers' ledger is closed. Nothing has changed.");
     assertTrue(pulses.isEmpty());
   }
 
@@ -167,43 +181,24 @@ class CommandManagerTest {
     Money.fund(Denars.pouch(character), 1250);
     Money.fund(Denars.bank(other), 3000);
     assertTrue(run("baltop"));
-    messages.verify(() -> MessageLoader.send(player, "baltop.header", "limit", 20));
+    sent.assertSent(player, MessageType.LIST, "Balance Top 20");
     String otherName = "Char-" + other.characterId().toString().substring(0, 4);
     String ownName = "Char-" + character.characterId().toString().substring(0, 4);
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                player,
-                "baltop.entry",
-                "rank",
-                1,
-                "name",
-                otherName,
-                "amount",
-                String.format("%.2f", 30.0)));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                player,
-                "baltop.entry",
-                "rank",
-                2,
-                "name",
-                ownName,
-                "amount",
-                String.format("%.2f", 12.5)));
-    messages.verify(() -> MessageLoader.send(player, "baltop.footer"));
+    sent.assertSent(player, MessageType.LIST, "■ 1. " + otherName + " - " + String.format("%.2f", 30.0) + "d");
+    sent.assertSent(player, MessageType.LIST, "■ 2. " + ownName + " - " + String.format("%.2f", 12.5) + "d");
   }
 
   @ParameterizedTest
   @ValueSource(strings = {"pay", "toitem", "deposit", "withdraw"})
   void amountCommandsRejectMissingAndInvalidAmounts(String command) {
     run(command);
-    messages.verify(() -> MessageLoader.send(player, "errors.no-amount"));
+    sent.assertSent(player, MessageType.ERROR, "No amount specified.");
     run(command, "invalid");
     run(command, "0");
     run(command, "-1");
-    messages.verify(() -> MessageLoader.send(player, "errors.invalid-amount"), times(3));
+    assertEquals(
+        3,
+        sent.all().stream().filter(s -> s.message().plain().equals("Invalid amount.")).count());
     verify(money, never()).pay(any(), anyLong());
     assertEquals(0, Denars.balance(Denars.MINT));
   }
@@ -222,7 +217,9 @@ class CommandManagerTest {
     run("toitem", amount);
     assertEquals(500, pouch());
     verify(money, never()).pay(any(), anyLong());
-    messages.verify(() -> MessageLoader.send(player, "errors.invalid-amount"), times(2));
+    assertEquals(
+        2,
+        sent.all().stream().filter(s -> s.message().plain().equals("Invalid amount.")).count());
   }
 
   @Test
@@ -231,7 +228,7 @@ class CommandManagerTest {
     when(money.amountToItems(3, 0, .01)).thenReturn(List.of());
     run("toitem", "3");
     assertEquals(500, pouch());
-    messages.verify(() -> MessageLoader.send(player, "errors.coins-unavailable"));
+    sent.assertSent(player, MessageType.ERROR, "That sum cannot be counted out in coin. Your pouch has not been charged.");
   }
 
   @Test
@@ -242,7 +239,7 @@ class CommandManagerTest {
     Money.fund(Denars.pouch(character), 500);
     run("toitem", "2", "gold");
     assertEquals(500, pouch());
-    messages.verify(() -> MessageLoader.send(player, "errors.coins-unavailable"));
+    sent.assertSent(player, MessageType.ERROR, "That sum cannot be counted out in coin. Your pouch has not been charged.");
   }
 
   @Test
@@ -253,11 +250,13 @@ class CommandManagerTest {
     run("toitem", "1", "missing");
     run("toitem", "1", "-2");
     run("toitem", "1", "3");
-    messages.verify(() -> MessageLoader.send(player, "errors.unknown-coin"), times(4));
+    assertEquals(
+        4,
+        sent.all().stream().filter(s -> s.message().plain().equals("Unknown coin.")).count());
     Coin valid = coin("gold", 2, true);
     coins.when(() -> CoinLoader.getByString("gold")).thenReturn(valid);
     run("toitem", "1.5", "gold");
-    messages.verify(() -> MessageLoader.send(player, "errors.invalid-count"));
+    sent.assertSent(player, MessageType.ERROR, "Amount must be a whole number of coins.");
     verify(money, never()).coinItems(any(), anyLong());
   }
 
@@ -267,7 +266,7 @@ class CommandManagerTest {
     ItemStack second = new ItemStack(Material.IRON_NUGGET, 1);
     when(money.amountToItems(5, 0, .01)).thenReturn(List.of(first, second));
     run("toitem", "5");
-    messages.verify(() -> MessageLoader.send(player, "errors.not-enough-pouch"));
+    sent.assertSent(player, MessageType.ERROR, "Your pouch does not hold that much.");
     assertFalse(player.getInventory().contains(Material.GOLD_NUGGET));
     Money.fund(Denars.pouch(character), 1000);
     for (int slot = 0; slot < 36; slot++) {
@@ -308,7 +307,7 @@ class CommandManagerTest {
     assertEquals(1, pulses.size());
     assertSame(player, pulses.getFirst().getPlayer());
     assertEquals(character, pulses.getFirst().getCharacter());
-    messages.verifyNoInteractions();
+    sent.assertNothingSent();
   }
 
   @ParameterizedTest
@@ -316,29 +315,21 @@ class CommandManagerTest {
   void bankTransfersMoveBetweenTheCharactersAccountsAndReport(String command) {
     boolean deposit = command.equals("deposit");
     run(command, "4.25");
-    String error = deposit ? "errors.not-enough-pouch" : "errors.not-enough-bank";
-    messages.verify(() -> MessageLoader.send(player, error));
+    sent.assertSent(
+        player,
+        MessageType.ERROR,
+        deposit
+            ? "Your pouch does not hold that much."
+            : "The banker finds too little in your account.");
     Money.fund(Denars.pouch(character), 1000);
     Money.fund(Denars.bank(character), 1000);
-    String actionKey = deposit ? "bank.deposited" : "bank.withdrew";
-    messages.when(() -> MessageLoader.get(actionKey)).thenReturn("Action");
     run(command, "4.25");
     assertEquals(deposit ? 575 : 1425, pouch());
     assertEquals(deposit ? 1425 : 575, bank());
-    messages.verify(() -> MessageLoader.send(player, "bank.header"));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                player, "bank.action", "action", "Action", "amount", new BigDecimal("4.25")));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                player, "bank.new-bank", "amount", BigDecimal.valueOf(bank(), 2)));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                player, "bank.new-pouch", "amount", BigDecimal.valueOf(pouch(), 2)));
-    messages.verify(() -> MessageLoader.send(player, "bank.footer"));
+    sent.assertSent(player, MessageType.LIST, "Bank Report");
+    sent.assertSent(player, MessageType.INFO, (deposit ? "Deposited" : "Withdrew") + ": 4.25d");
+    sent.assertSent(player, MessageType.INFO, "New Bank Balance: " + BigDecimal.valueOf(bank(), 2) + "d");
+    sent.assertSent(player, MessageType.INFO, "New Pouch Balance: " + BigDecimal.valueOf(pouch(), 2) + "d");
   }
 
   @Test
@@ -635,7 +626,7 @@ class CommandManagerTest {
   @Test
   void giveRejectsPlayersWithoutOperatorStatusOrPermission() {
     assertTrue(run("give", "Alex", "5"));
-    messages.verify(() -> MessageLoader.send(player, "errors.no-permission"));
+    sent.assertSent(player, MessageType.ERROR, "You don't have permission to do that.");
     assertEquals(0, bank());
   }
 
@@ -646,15 +637,21 @@ class CommandManagerTest {
     give(console, "Alex");
     give(console, "Alex", "5", "bank", "extra");
     give(console, "Alex", "5", "wallet");
-    messages.verify(() -> MessageLoader.send(console, "errors.give-usage"), times(4));
+    assertEquals(
+        4,
+        sent.all().stream()
+            .filter(s -> s.message().plain().equals("Usage: /deco give <player> <amount> [bank|pouch]"))
+            .count());
     give(console, "Alex", "0.005");
     give(console, "Alex", "-1");
-    messages.verify(() -> MessageLoader.send(console, "errors.invalid-amount"), times(2));
+    assertEquals(
+        2,
+        sent.all().stream().filter(s -> s.message().plain().equals("Invalid amount.")).count());
     give(console, "Nobody", "5");
-    messages.verify(() -> MessageLoader.send(console, "errors.unknown-player", "player", "Nobody"));
+    sent.assertSent(console, MessageType.ERROR, "Nobody is not online playing a character.");
     server.addPlayer("Idle");
     give(console, "Idle", "5");
-    messages.verify(() -> MessageLoader.send(console, "errors.unknown-player", "player", "Idle"));
+    sent.assertSent(console, MessageType.ERROR, "Idle is not online playing a character.");
     assertEquals(0, Denars.balance(Denars.MINT));
   }
 
@@ -666,21 +663,8 @@ class CommandManagerTest {
     give(console, "Alex", "3", "Bank");
     assertEquals(1550, bank());
     assertEquals(2, pouch());
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                console,
-                "give.sent",
-                "amount",
-                new BigDecimal("12.50"),
-                "player",
-                "Alex",
-                "account",
-                "bank"));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                player, "give.received", "amount", new BigDecimal("0.02"), "account", "pouch"));
+    sent.assertSent(console, MessageType.STAFF, "Gave 12.50d to Alex's bank.");
+    sent.assertSent(player, MessageType.REWARD, "+0.02d added to your pouch.");
     verify(logger)
         .info(
             "CONSOLE gave 12.50 to Alex (character " + character.characterId() + ") bank");
@@ -697,7 +681,7 @@ class CommandManagerTest {
     CommandSender console = server.getConsoleSender();
     Money.close();
     give(console, "Alex", "5");
-    messages.verify(() -> MessageLoader.send(console, "errors.give-failed", "player", "Alex"));
+    sent.assertSent(console, MessageType.ERROR, "Could not pay Alex. Their balance has not changed.");
     verify(logger, never()).info(anyString());
   }
 
@@ -720,36 +704,18 @@ class CommandManagerTest {
     Money.fund(AccountIds.legacyPouch(known), 150);
     Money.fund(AccountIds.legacyBank(unknown), 20);
     run("legacy");
-    messages.verify(() -> MessageLoader.send(player, "errors.no-permission"));
+    sent.assertSent(player, MessageType.ERROR, "You don't have permission to do that.");
     CommandSender console = server.getConsoleSender();
     assertTrue(commands.onCommand(console, deco, "deco", new String[] {"legacy"}));
-    messages.verify(() -> MessageLoader.send(console, "legacy.header", "count", 2));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                console,
-                "legacy.entry",
-                "account",
-                known,
-                "name",
-                "Alex",
-                "pouch",
-                new BigDecimal("1.50"),
-                "bank",
-                new BigDecimal("0.00")));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                eq(console),
-                eq("legacy.entry"),
-                eq("account"),
-                eq(unknown),
-                eq("name"),
-                anyString(),
-                eq("pouch"),
-                eq(new BigDecimal("0.00")),
-                eq("bank"),
-                eq(new BigDecimal("0.20"))));
+    sent.assertSent(console, MessageType.STAFF, "Unclaimed legacy money (2 accounts)");
+    sent.assertSent(console, MessageType.STAFF, "■ Alex " + known + ": pouch 1.50d, bank 0.00d");
+    assertTrue(
+        sent.all().stream()
+            .anyMatch(
+                s ->
+                    s.to().equals(console)
+                        && s.message().type() == MessageType.STAFF
+                        && s.message().plain().contains(unknown + ": pouch 0.00d, bank 0.20d")));
   }
 
   @Test
@@ -761,25 +727,29 @@ class CommandManagerTest {
     legacy(console, "give", account.toString(), character.characterId().toString());
     legacy(console, "assign", "nope", character.characterId().toString());
     legacy(console, "assign", account.toString(), "nope");
-    messages.verify(() -> MessageLoader.send(console, "legacy.usage"), times(4));
+    assertEquals(
+        4,
+        sent.all().stream()
+            .filter(
+                s ->
+                    s.message()
+                        .plain()
+                        .equals("Usage: /deco legacy [assign <account uuid> <character uuid>]"))
+            .count());
     UUID missing = UUID.randomUUID();
     legacy(console, "assign", account.toString(), missing.toString());
     legacy(console, "assign", account.toString(), stranger.characterId().toString());
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                console, "legacy.not-owner", "character", missing, "account", account));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                console,
-                "legacy.not-owner",
-                "character",
-                stranger.characterId(),
-                "account",
-                account));
+    sent.assertSent(
+        console,
+        MessageType.ERROR,
+        "Character " + missing + " is not a character of account " + account + ".");
+    sent.assertSent(
+        console,
+        MessageType.ERROR,
+        "Character " + stranger.characterId() + " is not a character of account " + account + ".");
     legacy(console, "assign", account.toString(), character.characterId().toString());
-    messages.verify(() -> MessageLoader.send(console, "legacy.nothing", "account", account));
+    sent.assertSent(
+        console, MessageType.ERROR, "Account " + account + " has no unclaimed legacy money.");
   }
 
   @Test
@@ -790,16 +760,17 @@ class CommandManagerTest {
     Money.fund(AccountIds.legacyPouch(account), 150);
     Money.fund(AccountIds.legacyBank(account), 300);
     legacy(console, "ASSIGN", account.toString(), chosen.characterId().toString());
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                console, "legacy.assigned", "account", account, "character", chosen.characterId()));
+    sent.assertSent(
+        console,
+        MessageType.STAFF,
+        "Moved the legacy money of " + account + " to character " + chosen.characterId() + ".");
     verify(logger)
         .info("CONSOLE assigned legacy money of " + account + " to character " + chosen.characterId());
     assertEquals(150, Denars.balance(Denars.pouch(chosen)));
     assertEquals(300, Denars.balance(Denars.bank(chosen)));
     legacy(console, "assign", account.toString(), character.characterId().toString());
-    messages.verify(() -> MessageLoader.send(console, "legacy.nothing", "account", account));
+    sent.assertSent(
+        console, MessageType.ERROR, "Account " + account + " has no unclaimed legacy money.");
     assertEquals(0, pouch());
   }
 
@@ -813,87 +784,66 @@ class CommandManagerTest {
         "claim",
         List.of(new Leg(Denars.MINT, -1), new Leg(Denars.pouch(character), 1)));
     legacy(console, "assign", account.toString(), character.characterId().toString());
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                console,
-                "legacy.failed",
-                "account",
-                account,
-                "result",
-                net.tfminecraft.denareconomy.api.Result.CONFLICT));
+    sent.assertSent(
+        console,
+        MessageType.ERROR,
+        "Could not assign the legacy money of " + account + " (CONFLICT). Nothing has changed.");
     assertEquals(150, Denars.balance(AccountIds.legacyPouch(account)));
   }
 
   @Test
   void historyShowsTheCurrentCharactersLatestPostings() {
-    messages
-        .when(() -> MessageLoader.get(eq("history.change"), any(Object[].class)))
-        .thenAnswer(invocation -> invocation.getArgument(2) + " " + invocation.getArgument(4));
     Money.fund(Denars.pouch(character), 500);
     Denars.transfer("d", "deposit", Denars.pouch(character), Denars.bank(character), 200);
     assertTrue(run("history"));
-    messages.verify(() -> MessageLoader.send(player, "history.header", "player", "Alex", "count", 2));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                eq(player),
-                eq("history.entry"),
-                eq("time"),
-                anyString(),
-                eq("reason"),
-                eq("deposit"),
-                eq("changes"),
-                eq("pouch -2.00, bank +2.00")));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                eq(player),
-                eq("history.entry"),
-                eq("time"),
-                anyString(),
-                eq("reason"),
-                eq("staff:test"),
-                eq("changes"),
-                eq("pouch +5.00")));
+    sent.assertSent(player, MessageType.LIST, "Ledger of Alex (last 2)");
+    assertTrue(
+        sent.all().stream()
+            .anyMatch(
+                s ->
+                    s.message().type() == MessageType.LIST
+                        && s.message().plain().endsWith("deposit: pouch -2.00d, bank +2.00d")));
+    assertTrue(
+        sent.all().stream()
+            .anyMatch(
+                s ->
+                    s.message().type() == MessageType.LIST
+                        && s.message().plain().endsWith("staff:test: pouch +5.00d")));
   }
 
   @Test
   void historyOfAnotherPlayerOrFromConsoleNeedsStaffAndANamedPlayer() {
     PlayerMock sam = server.addPlayer("Sam");
     run("history", "Sam");
-    messages.verify(() -> MessageLoader.send(player, "errors.no-permission"));
+    sent.assertSent(player, MessageType.ERROR, "You don't have permission to do that.");
     CommandSender console = server.getConsoleSender();
     commands.onCommand(console, deco, "deco", new String[] {"history"});
-    messages.verify(() -> MessageLoader.send(console, "general.players-only"));
+    sent.assertSent(console, MessageType.ERROR, "Only players can use this command.");
     commands.onCommand(console, deco, "deco", new String[] {"history", "Sam"});
-    messages.verify(() -> MessageLoader.send(console, "errors.unknown-player", "player", "Sam"));
+    sent.assertSent(console, MessageType.ERROR, "Sam is not online playing a character.");
     identity.play(sam);
     commands.onCommand(console, deco, "deco", new String[] {"history", "Sam"});
-    messages.verify(() -> MessageLoader.send(console, "history.header", "player", "Sam", "count", 0));
+    sent.assertSent(console, MessageType.LIST, "Ledger of Sam (last 0)");
   }
 
   @Test
   void accountNeedsStaffAndExactlyOneCharacter() {
     run("account", "Kira");
-    messages.verify(() -> MessageLoader.send(player, "errors.no-permission"));
+    sent.assertSent(player, MessageType.ERROR, "You don't have permission to do that.");
     CommandSender console = server.getConsoleSender();
     deco(console, "account");
-    messages.verify(() -> MessageLoader.send(console, "account.usage"));
+    sent.assertSent(console, MessageType.USAGE, "Usage: /deco account <character name|id>");
     deco(console, "account", "Kira", "Sun");
-    messages.verify(() -> MessageLoader.send(console, "account.unknown", "character", "Kira Sun"));
+    sent.assertSent(console, MessageType.ERROR, "No character Kira Sun was found.");
     deco(console, "account", "Kira");
-    messages.verify(() -> MessageLoader.send(console, "account.unknown", "character", "Kira"));
+    sent.assertSent(console, MessageType.ERROR, "No character Kira was found.");
     String unknown = UUID.randomUUID().toString();
     deco(console, "account", unknown);
-    messages.verify(() -> MessageLoader.send(console, "account.unknown", "character", unknown));
+    sent.assertSent(console, MessageType.ERROR, "No character " + unknown + " was found.");
   }
 
   @Test
   void accountShowsADeadCharactersBalancesAndPostingsByIdOrName() {
-    messages
-        .when(() -> MessageLoader.get(eq("history.change"), any(Object[].class)))
-        .thenAnswer(invocation -> invocation.getArgument(2) + " " + invocation.getArgument(4));
     CharacterRef dead = identity.character(UUID.randomUUID());
     identity.name(dead, "Ilvaran");
     Money.fund(Denars.pouch(dead), 34_025);
@@ -905,40 +855,30 @@ class CommandManagerTest {
     for (String token : List.of("ilvaran", dead.characterId().toString())) {
       run("account", token);
     }
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                player,
-                "account.header",
-                "name",
-                "Ilvaran",
-                "status",
-                CharacterStatus.DEAD,
-                "id",
-                dead.characterId()),
-        times(2));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                player,
-                "account.balances",
-                "pouch",
-                new BigDecimal("340.25"),
-                "bank",
-                new BigDecimal("2.00")),
-        times(2));
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                eq(player),
-                eq("history.entry"),
-                eq("time"),
-                anyString(),
-                eq("reason"),
-                eq("staff:test"),
-                eq("changes"),
-                eq("bank +2.00")),
-        times(2));
+    assertEquals(
+        2,
+        sent.all().stream()
+            .filter(
+                s ->
+                    s.message().type() == MessageType.STAFF
+                        && s.message().plain().equals("Ilvaran DEAD " + dead.characterId()))
+            .count());
+    assertEquals(
+        2,
+        sent.all().stream()
+            .filter(
+                s ->
+                    s.message().type() == MessageType.STAFF
+                        && s.message().plain().equals("Pouch 340.25d, bank 2.00d"))
+            .count());
+    assertEquals(
+        2,
+        sent.all().stream()
+            .filter(
+                s ->
+                    s.message().type() == MessageType.LIST
+                        && s.message().plain().endsWith("staff:test: bank +2.00d"))
+            .count());
   }
 
   @Test
@@ -949,17 +889,7 @@ class CommandManagerTest {
     identity.kill(dead);
     CommandSender console = server.getConsoleSender();
     deco(console, "account", "marco", "morales");
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                console,
-                "account.header",
-                "name",
-                "Marco Morales",
-                "status",
-                CharacterStatus.DEAD,
-                "id",
-                dead.characterId()));
+    sent.assertSent(console, MessageType.STAFF, "Marco Morales DEAD " + dead.characterId());
   }
 
   @Test
@@ -975,19 +905,15 @@ class CommandManagerTest {
     identity.kill(dead);
     CommandSender console = server.getConsoleSender();
     deco(console, "account", "KIRA");
-    messages.verify(() -> MessageLoader.send(console, "account.several", "count", 3, "character", "KIRA"));
+    sent.assertSent(console, MessageType.INFO, "3 characters are called KIRA. Use an id:");
     for (CharacterRef kira : List.of(living, rich, dead)) {
-      messages.verify(
-          () ->
-              MessageLoader.send(
-                  eq(console),
-                  eq("account.match"),
-                  eq("id"),
-                  eq(kira.characterId()),
-                  eq("name"),
-                  eq("Kira"),
-                  eq("status"),
-                  any()));
+      assertTrue(
+          sent.all().stream()
+              .anyMatch(
+                  s ->
+                      s.to().equals(console)
+                          && s.message().type() == MessageType.STAFF
+                          && s.message().plain().startsWith("■ " + kira.characterId() + " Kira (")));
     }
   }
 
@@ -995,19 +921,20 @@ class CommandManagerTest {
   void moveNeedsStaffValidAccountsAndAPositiveAmount() {
     String bank = Denars.bank(character);
     run("move", Denars.MINT, bank, "100", "fix");
-    messages.verify(() -> MessageLoader.send(player, "errors.no-permission"));
+    sent.assertSent(player, MessageType.ERROR, "You don't have permission to do that.");
     CommandSender console = server.getConsoleSender();
     deco(console, "move", Denars.MINT, bank, "100");
-    messages.verify(() -> MessageLoader.send(console, "move.usage"));
+    sent.assertSent(console, MessageType.USAGE, "Usage: /deco move <from account> <to account> <cents> <note>");
     deco(console, "move", "bank", bank, "100", "fix");
-    messages.verify(() -> MessageLoader.send(console, "move.bad-account", "account", "bank"));
+    sent.assertSent(console, MessageType.ERROR, "bank is not a ledger account.");
     deco(console, "move", Denars.MINT, "player:alex", "100", "fix");
-    messages.verify(
-        () -> MessageLoader.send(console, "move.bad-account", "account", "player:alex"));
+    sent.assertSent(console, MessageType.ERROR, "player:alex is not a ledger account.");
     for (String cents : List.of("abc", "0", "-5", "1.50")) {
       deco(console, "move", Denars.MINT, bank, cents, "fix");
     }
-    messages.verify(() -> MessageLoader.send(console, "errors.invalid-amount"), times(4));
+    assertEquals(
+        4,
+        sent.all().stream().filter(s -> s.message().plain().equals("Invalid amount.")).count());
     assertEquals(0, bank());
   }
 
@@ -1020,17 +947,10 @@ class CommandManagerTest {
     deco(console, "move", Denars.bank(dead), Denars.bank(character), "300", "restore", "after", "revive");
     assertEquals(200, Denars.balance(Denars.bank(dead)));
     assertEquals(300, bank());
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                console,
-                "move.moved",
-                "amount",
-                new BigDecimal("3.00"),
-                "from",
-                Denars.bank(dead),
-                "to",
-                Denars.bank(character)));
+    sent.assertSent(
+        console,
+        MessageType.STAFF,
+        "Moved 3.00d from " + Denars.bank(dead) + " to " + Denars.bank(character) + ".");
     verify(logger)
         .info(
             argThat(
@@ -1045,7 +965,10 @@ class CommandManagerTest {
     assertEquals("staff:move restore after revive", posting.reason());
     assertTrue(posting.opId().startsWith("staff:move:"));
     deco(console, "move", Denars.bank(dead), Denars.bank(character), "201", "too", "much");
-    messages.verify(() -> MessageLoader.send(console, "move.failed", "result", Result.REFUSED));
+    sent.assertSent(
+        console,
+        MessageType.ERROR,
+        "The move was not applied (REFUSED). Nothing has changed.");
     assertEquals(200, Denars.balance(Denars.bank(dead)));
   }
 
@@ -1055,10 +978,10 @@ class CommandManagerTest {
     Money.fund(guild, 100);
     CommandSender console = server.getConsoleSender();
     deco(console, "move", guild, Denars.bank(character), "101", "wages");
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                console, "move.guild-short", "account", guild, "balance", new BigDecimal("1.00")));
+    sent.assertSent(
+        console,
+        MessageType.ERROR,
+        guild + " holds only 1.00d. A move may not take a guild below zero.");
     assertEquals(100, Denars.balance(guild));
     deco(console, "move", guild, Denars.bank(character), "100", "wages");
     assertEquals(0, Denars.balance(guild));

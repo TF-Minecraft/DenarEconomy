@@ -60,6 +60,8 @@ import net.tfminecraft.denareconomy.loaders.DropLoader;
 import net.tfminecraft.denareconomy.loaders.MessageLoader;
 import net.tfminecraft.denareconomy.event.PlayerDepositMaterialsEvent;
 import net.tfminecraft.tlibs.character.CharacterRef;
+import net.tfminecraft.tlibs.feedback.Arg;
+import net.tfminecraft.tlibs.feedback.MessageType;
 
 public class MoneyManager implements Listener{
 	private static final NamespacedKey RECOVERED_FIND = new NamespacedKey("archaeo", "recovered_find");
@@ -139,19 +141,19 @@ public class MoneyManager implements Listener{
 	 */
 	public Optional<CharacterRef> holder(Player p) {
 		if (!DenarEconomy.getLedger().isOpen()) {
-			MessageLoader.send(p, "errors.ledger-unavailable");
+			MessageLoader.send(p, "errors.ledger-unavailable", MessageType.ERROR);
 			return Optional.empty();
 		}
 		Optional<CharacterRef> character = Denars.active(p);
 		if (character.isEmpty()) {
-			MessageLoader.send(p, "errors.no-character");
+			MessageLoader.send(p, "errors.no-character", MessageType.ERROR);
 		}
 		return character;
 	}
 
 	/** Tells the player why a posting did not apply. */
 	public static void refusal(Player p, Result result, String refusedMessage) {
-		MessageLoader.send(p, result == Result.REFUSED ? refusedMessage : "errors.ledger-unavailable");
+		MessageLoader.send(p, result == Result.REFUSED ? refusedMessage : "errors.ledger-unavailable", MessageType.ERROR);
 	}
 
 	// Keep the existing legacy text representation, formatting, and exact-string comparisons.
@@ -162,7 +164,8 @@ public class MoneyManager implements Listener{
 		Long ready = pouchCooldown.get(uuid);
 		long now = System.currentTimeMillis();
 		if (ready != null && now < ready) {
-			MessageLoader.send(p, "errors.pouch-cooldown", "seconds", String.format("%.1f", (ready - now) / 1000.0));
+			MessageLoader.send(p, "errors.pouch-cooldown", MessageType.DENIED,
+					Arg.text("seconds", String.format("%.1f", (ready - now) / 1000.0)));
 			return;
 		}
 		pouchCooldown.put(uuid, now + POUCH_COOLDOWN_MILLIS);
@@ -190,7 +193,7 @@ public class MoneyManager implements Listener{
 		a += inv;
 		final double amount = a;
 
-		MessageLoader.send(p, "pouch.showing", "amount", amount);
+		MessageLoader.send(p, "pouch.showing", MessageType.INFO, Arg.text("amount", amount));
 
 		ArmorStand stand = p.getWorld().spawn(p.getLocation().add(0, 2.2, 0), ArmorStand.class, as -> {
 			as.setCustomName(MessageLoader.get("pouch.hologram", "amount", String.format("%.2f", amount)));
@@ -275,9 +278,10 @@ public class MoneyManager implements Listener{
 	/** One chat line with what reached the account and, when some was withheld, the tax. */
 	public static void tellEarned(CommandSender to, long netCents, long taxCents) {
 		if (taxCents > 0) {
-			MessageLoader.send(to, "money.earned-taxed", "amount", denars(netCents), "tax", denars(taxCents));
+			MessageLoader.send(to, "money.earned-taxed", MessageType.REWARD,
+					Arg.text("amount", denars(netCents)), Arg.text("tax", denars(taxCents)));
 		} else {
-			MessageLoader.send(to, "money.earned", "amount", denars(netCents));
+			MessageLoader.send(to, "money.earned", MessageType.REWARD, Arg.text("amount", denars(netCents)));
 		}
 	}
 	
@@ -439,7 +443,7 @@ public class MoneyManager implements Listener{
 	            continue;
 	        }
 	        if (firstId == null) {
-	            if(p != null) MessageLoader.send(p, "errors.item-chain-broken");
+	            if(p != null) MessageLoader.send(p, "errors.item-chain-broken", MessageType.INFO);
 	            return;
 	        }
 
@@ -471,7 +475,7 @@ public class MoneyManager implements Listener{
 	    if (character.isEmpty()) return;
 	    List<ItemStack> items = amountToItems(cents / 100.0);
 	    if (items.isEmpty()) {
-	        MessageLoader.send(p, "errors.coins-unavailable");
+	        MessageLoader.send(p, "errors.coins-unavailable", MessageType.ERROR);
 	        return;
 	    }
 	    Result result = Denars.transfer(once("pay"), "pay", Denars.pouch(character.get()), Denars.MINT, cents);
@@ -537,21 +541,21 @@ public class MoneyManager implements Listener{
 	public void toPouch(Player p) {
 		ItemStack held = p.getInventory().getItemInMainHand();
 		if (held == null || held.getType() == Material.AIR) {
-			MessageLoader.send(p, "errors.no-coin-in-hand");
+			MessageLoader.send(p, "errors.no-coin-in-hand", MessageType.ERROR);
 			return;
 		}
 		Coin coin = getCoin(held);
 		if (coin == null || !coin.canWithdraw()) {
-			MessageLoader.send(p, "errors.no-coin-in-hand");
+			MessageLoader.send(p, "errors.no-coin-in-hand", MessageType.ERROR);
 			return;
 		}
 		if (isWorldPayout(held)) {
-			MessageLoader.send(p, "errors.world-payout");
+			MessageLoader.send(p, "errors.world-payout", MessageType.ERROR);
 			return;
 		}
 		long cents = Math.round(stackValue(coin, held) * 100.0);
 		if (cents <= 0) {
-			MessageLoader.send(p, "errors.no-coin-in-hand");
+			MessageLoader.send(p, "errors.no-coin-in-hand", MessageType.ERROR);
 			return;
 		}
 		Optional<CharacterRef> character = holder(p);
@@ -565,7 +569,7 @@ public class MoneyManager implements Listener{
 		if (result != Result.APPLIED) {
 			p.getInventory().setItemInMainHand(held);
 			p.saveData();
-			MessageLoader.send(p, "errors.ledger-unavailable");
+			MessageLoader.send(p, "errors.ledger-unavailable", MessageType.ERROR);
 			return;
 		}
 		p.playSound(p, Sound.BLOCK_NOTE_BLOCK_CHIME, 1f, 1f);

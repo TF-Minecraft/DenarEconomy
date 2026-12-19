@@ -15,6 +15,9 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.io.TempDir;
 import net.tfminecraft.denareconomy.item.Coin;
 import net.tfminecraft.denareconomy.loaders.MessageLoader;
+import net.tfminecraft.tlibs.feedback.Channel;
+import net.tfminecraft.tlibs.feedback.MessageType;
+import net.tfminecraft.tlibs.feedback.SentMessages;
 import org.bukkit.*;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Player;
@@ -41,7 +44,7 @@ class MoneyDisplayTest {
   private Runnable follow;
   private Runnable cleanup;
   private MockedStatic<Bukkit> bukkit;
-  private MockedStatic<MessageLoader> messages;
+  private SentMessages sent;
   private DenarEconomy previous;
 
   @BeforeEach
@@ -87,12 +90,12 @@ class MoneyDisplayTest {
     bukkit.when(Bukkit::getScheduler).thenReturn(scheduler);
     bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
     Money.open(folder);
-    messages = mockStatic(MessageLoader.class);
+    sent = SentMessages.record();
   }
 
   @AfterEach
   void teardown() {
-    messages.close();
+    sent.close();
     Money.close();
     bukkit.close();
     DenarEconomy.plugin = previous;
@@ -114,12 +117,9 @@ class MoneyDisplayTest {
     when(coin.canWithdraw()).thenReturn(true);
     when(coin.getValue()).thenReturn(2.5);
     doReturn(coin).when(money).getCoin(gold);
-    messages
-        .when(() -> MessageLoader.get("pouch.hologram", "amount", String.format("%.2f", 10.5)))
-        .thenReturn("10.50 Denars");
     money.showPouch(player);
-    messages.verify(() -> MessageLoader.send(player, "pouch.showing", "amount", 10.5));
-    verify(stand).setCustomName("10.50 Denars");
+    sent.assertSent(player, MessageType.INFO, "Showing 10.5d...");
+    verify(stand).setCustomName(MessageLoader.get("pouch.hologram", "amount", String.format("%.2f", 10.5)));
     verify(stand).setCustomNameVisible(true);
     verify(stand).setVisible(false);
     verify(stand).setMarker(true);
@@ -163,12 +163,9 @@ class MoneyDisplayTest {
     doReturn(null).when(money).getCoin(emptyBundle);
     when(player.getInventory().getContents())
         .thenReturn(new ItemStack[] {outerBundle, emptyBundle});
-    messages
-        .when(() -> MessageLoader.get("pouch.hologram", "amount", String.format("%.2f", 8.5)))
-        .thenReturn("8.50 Denars");
     money.showPouch(player);
-    messages.verify(() -> MessageLoader.send(player, "pouch.showing", "amount", 8.5));
-    verify(stand).setCustomName("8.50 Denars");
+    sent.assertSent(player, MessageType.INFO, "Showing 8.5d...");
+    verify(stand).setCustomName(MessageLoader.get("pouch.hologram", "amount", String.format("%.2f", 8.5)));
   }
 
   @Test
@@ -176,17 +173,17 @@ class MoneyDisplayTest {
     doReturn(Optional.empty()).when(money).holder(player);
     money.showPouch(player);
     verifyNoInteractions(world, scheduler);
-    messages.verifyNoInteractions();
+    sent.assertNothingSent();
   }
 
   @Test
   void cooldownRejectsRepeatedDisplaysAndAllowsExpiredDisplays() throws Exception {
     money.showPouch(player);
     money.showPouch(player);
-    messages.verify(
-        () ->
-            MessageLoader.send(
-                eq(player), eq("errors.pouch-cooldown"), eq("seconds"), anyString()));
+    var denied = sent.all().stream().filter(s -> s.message().type() == MessageType.DENIED).toList();
+    assertEquals(1, denied.size());
+    assertEquals(Set.of(Channel.ACTION_BAR), denied.getFirst().message().channels());
+    assertTrue(denied.getFirst().message().plain().matches("Wait \\| \\d+[.,]\\ds before using that again\\."));
     verify(world, times(1)).spawn(any(Location.class), eq(ArmorStand.class), any(Consumer.class));
     cooldown().put(id, 0L);
     money.showPouch(player);

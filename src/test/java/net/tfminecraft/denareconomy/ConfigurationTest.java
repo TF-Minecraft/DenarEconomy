@@ -11,8 +11,11 @@ import java.util.logging.Logger;
 import net.tfminecraft.denareconomy.drop.Drop;
 import net.tfminecraft.denareconomy.item.Coin;
 import net.tfminecraft.denareconomy.loaders.*;
+import net.tfminecraft.tlibs.feedback.MessageType;
+import net.tfminecraft.tlibs.feedback.SentMessages;
 import org.bukkit.Material;
 import org.bukkit.command.CommandSender;
+import org.bukkit.plugin.Plugin;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -23,7 +26,6 @@ class ConfigurationTest {
   java.util.Map<Material, Drop> previousDrops;
   double previousFortune;
   Object previousMessages;
-  Object previousPrefix;
 
   private static java.lang.reflect.Field messageField(String name) throws Exception {
     var field = MessageLoader.class.getDeclaredField(name);
@@ -37,8 +39,7 @@ class ConfigurationTest {
     previousCoins = new ArrayList<>(CoinLoader.coins);
     previousDrops = new java.util.HashMap<>(DropLoader.drops);
     previousFortune = DropLoader.fortuneStrength;
-    previousMessages = messageField("config").get(null);
-    previousPrefix = messageField("prefix").get(null);
+    previousMessages = messageField("messages").get(null);
     DenarEconomy.plugin = mock(DenarEconomy.class);
     when(DenarEconomy.plugin.getLogger()).thenReturn(Logger.getAnonymousLogger());
   }
@@ -51,8 +52,7 @@ class ConfigurationTest {
     DropLoader.drops.clear();
     DropLoader.drops.putAll(previousDrops);
     DropLoader.fortuneStrength = previousFortune;
-    messageField("config").set(null, previousMessages);
-    messageField("prefix").set(null, previousPrefix);
+    messageField("messages").set(null, previousMessages);
   }
 
   Path yaml(String text) throws Exception {
@@ -136,24 +136,27 @@ class ConfigurationTest {
 
   @Test
   void messagesMergeDefaultsSubstituteAndSend() throws Exception {
-    when(DenarEconomy.plugin.getResource("messages.yml"))
+    Plugin plugin = mock(Plugin.class);
+    when(plugin.getName()).thenReturn("DenarEconomy");
+    when(plugin.getLogger()).thenReturn(Logger.getAnonymousLogger());
+    when(plugin.getDataFolder()).thenReturn(dir.toFile());
+    when(plugin.getResource("messages.yml"))
         .thenAnswer(
-            inv ->
-                new java.io.ByteArrayInputStream(
-                    "fallback: '&aBundled'\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-    new MessageLoader()
-        .load(yaml("prefix: '&6Bank'\nhello: '%prefix% &a%name% %amount%'\n").toFile());
-    assertEquals(
-        "§6Bank §aAlex 5.0", MessageLoader.get("hello", "name", "Alex", "amount", 5., "unpaired"));
-    assertEquals("§aBundled", MessageLoader.get("fallback"));
-    assertEquals("missing", MessageLoader.get("missing"));
+            inv -> getClass().getResourceAsStream("/messages.yml"));
+    Files.writeString(
+        dir.resolve("messages.yml"),
+        "pouch:\n  hologram: '%prefix%&6Purse: {amount}d'\n");
+    MessageLoader loader = new MessageLoader();
+    loader.load(plugin);
+    assertTrue(MessageLoader.problems().isEmpty());
+    assertTrue(MessageLoader.get("pouch.hologram", "amount", "5.00", "unpaired").endsWith("Purse: 5.00d"));
+    assertEquals("", MessageLoader.get("missing.key"));
     CommandSender recipient = mock(CommandSender.class);
-    MessageLoader.send(recipient, "hello", "name", "Alex", "amount", 5);
-    verify(recipient).sendMessage("§6Bank §aAlex 5");
-    new MessageLoader().load(dir.resolve("absent.yml").toFile());
-    assertEquals("§aBundled", MessageLoader.get("fallback"));
-    when(DenarEconomy.plugin.getResource("messages.yml")).thenReturn(null);
-    new MessageLoader().load(yaml("plain: hello").toFile());
-    assertEquals("hello", MessageLoader.get("plain"));
+    try (SentMessages sent = SentMessages.record()) {
+      MessageLoader.send(recipient, "pouch.hologram", "amount", "5.00");
+      sent.assertSent(recipient, MessageType.INFO, "Purse: 5.00d");
+    }
+    loader.reload();
+    assertTrue(MessageLoader.problems().isEmpty());
   }
 }

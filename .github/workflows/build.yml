@@ -13,6 +13,12 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      MAVEN_OPTS: >-
+        -Daether.transport.http.retryHandler.count=6
+        -Daether.transport.http.retryHandler.interval=10000
+        -Daether.transport.http.retryHandler.intervalMax=60000
+        -Daether.connector.basic.threads=2
     steps:
       - uses: actions/checkout@v7
         with:
@@ -21,6 +27,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Cache Maven repository
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
       - name: Install shared plugin dependencies
         uses: TF-Minecraft/TLibs/.github/actions/setup-plugins@8ef41de589f121c98ff892b10696e7c1feb4ca74
         with:

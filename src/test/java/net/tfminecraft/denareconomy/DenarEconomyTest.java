@@ -42,7 +42,7 @@ class DenarEconomyTest {
     plugin.createConfigs();
     verify(plugin, never()).saveResource("coins.yml", false);
     verify(plugin).saveResource("drops.yml", false);
-    verify(plugin).saveResource("messages.yml", false);
+    verify(plugin, never()).saveResource("messages.yml", false);
     assertEquals("keep: existing", Files.readString(data.resolve("coins.yml")));
   }
 
@@ -115,11 +115,12 @@ class DenarEconomyTest {
       verify(coins.constructed().getFirst())
           .loadCoins(new File(plugin.getDataFolder(), "coins.yml"));
       verify(drops.constructed().getFirst()).load(new File(plugin.getDataFolder(), "drops.yml"));
-      verify(messages.constructed().getFirst())
-          .load(new File(plugin.getDataFolder(), "messages.yml"));
-      for (String name : List.of("coins.yml", "drops.yml", "messages.yml")) {
+      verify(messages.constructed().getFirst()).load(plugin);
+      for (String name : List.of("coins.yml", "drops.yml")) {
         assertTrue(new File(plugin.getDataFolder(), name).isFile());
       }
+      plugin.loadConfigs();
+      verify(messages.constructed().getFirst()).reload();
       ArmorStand live = mock(ArmorStand.class);
       ArmorStand dead = mock(ArmorStand.class);
       when(dead.isDead()).thenReturn(true);
