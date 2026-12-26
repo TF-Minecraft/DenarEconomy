@@ -17,10 +17,12 @@ import net.tfminecraft.tlibs.character.CharacterRef;
 import java.nio.file.Path;
 import org.junit.jupiter.api.io.TempDir;
 import net.tfminecraft.denareconomy.drop.Drop;
+import net.tfminecraft.denareconomy.drop.PlacedStone;
 import net.tfminecraft.denareconomy.loaders.DropLoader;
 import net.tfminecraft.tlibs.feedback.MessageType;
 import net.tfminecraft.tlibs.feedback.SentMessages;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -31,6 +33,7 @@ import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.scheduler.BukkitScheduler;
@@ -307,6 +310,35 @@ class MoneyDropTest {
   }
 
   @Test
+  void placedStoneNeverPaysButPlacedLogsStillDo() {
+    doNothing().when(money).dropItems(any(), any(), anyDouble());
+    for (Material type : List.of(Material.ANDESITE, Material.OAK_LOG)) {
+      World real = MockBukkit.getMock().addSimpleWorld(type.name());
+      Block block = real.getBlockAt(3, 5, 3);
+      block.setType(type);
+      configuredDrop(type, 1);
+      BlockPlaceEvent placement = mock(BlockPlaceEvent.class);
+      when(placement.getBlockPlaced()).thenReturn(block);
+      new PlacedStone().onPlace(placement);
+      var tasks = schedule(() -> money.breakBlock(new BlockBreakEvent(block, player)));
+      assertEquals(type == Material.OAK_LOG ? 1 : 0, tasks.size());
+    }
+  }
+
+  @Test
+  void aRefusedBreakPaysNothingWhenAPistonTakesTheStoneAway() {
+    Block block = block(Material.STONE);
+    configuredDrop(Material.STONE, 1);
+    doNothing().when(money).dropItems(any(), any(), anyDouble());
+    BlockBreakEvent event = new BlockBreakEvent(block, player);
+    var tasks = schedule(() -> money.breakBlock(event));
+    event.setCancelled(true);
+    when(block.getType()).thenReturn(Material.AIR);
+    tasks.getFirst().runnable().run();
+    verify(money, never()).dropItems(any(), any(), anyDouble());
+  }
+
+  @Test
   void matureCropsUseFortuneToolAndRewardOnlyAfterTheBlockChanges() {
     Block block = block(Material.WHEAT);
     configuredDrop(Material.WHEAT, 1);
@@ -334,6 +366,10 @@ class MoneyDropTest {
     Block block = mock(Block.class);
     when(block.getType()).thenReturn(material);
     when(block.getLocation()).thenReturn(location);
+    Chunk chunk = mock(Chunk.class, RETURNS_DEEP_STUBS);
+    when(chunk.getPersistentDataContainer().get(any(), eq(PersistentDataType.LONG_ARRAY)))
+        .thenReturn(null);
+    when(block.getChunk()).thenReturn(chunk);
     when(world.getBlockAt(any(Location.class))).thenReturn(block);
     return block;
   }

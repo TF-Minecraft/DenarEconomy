@@ -53,6 +53,7 @@ import net.tfminecraft.denareconomy.api.Result;
 import net.tfminecraft.denareconomy.data.Account;
 import net.tfminecraft.denareconomy.database.Database;
 import net.tfminecraft.denareconomy.drop.Drop;
+import net.tfminecraft.denareconomy.drop.PlacedStone;
 import net.tfminecraft.denareconomy.enums.Accounts;
 import net.tfminecraft.denareconomy.item.Coin;
 import net.tfminecraft.denareconomy.loaders.CoinLoader;
@@ -493,6 +494,10 @@ public class MoneyManager implements Listener{
 		Drop drop = DropLoader.getByBlock(b.getType());
 		if(drop == null) return;
 
+		// Mined stone pays once: not when somebody put it there, not when the break is refused.
+		boolean mined = PlacedStone.isTracked(b.getType());
+		if (mined && PlacedStone.isPlaced(b)) return;
+
 		// Check if it's a crop and fully grown
 		BlockData data = b.getBlockData();
 		if (data instanceof Ageable ageable) {
@@ -514,6 +519,8 @@ public class MoneyManager implements Listener{
 			@Override
 			public void run() {
 				if(b.getLocation().getBlock().getType().equals(drop.getBlock())) return;
+				// A piston can move the stone away after a refused break.
+				if(mined && e.isCancelled()) return;
 				if(Math.random() < rollChance) {
 					dropItems(null, b.getLocation().clone().add(0.5, 0.1, 0.5), drop.getAmount());
 				}
