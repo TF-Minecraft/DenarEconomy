@@ -60,6 +60,24 @@ class ConfigurationTest {
   }
 
   @Test
+  void defaultStoneVariantsPayLikeStoneAndArePlacementProtected() throws Exception {
+    new DropLoader().load(Path.of(getClass().getResource("/drops.yml").toURI()).toFile());
+    assertEquals(.33, DropLoader.fortuneStrength);
+    assertEquals(
+        java.util.Set.of(
+            Material.STONE, Material.ANDESITE, Material.DIORITE, Material.GRANITE, Material.TUFF),
+        DropLoader.get().keySet());
+    for (Drop drop : DropLoader.get().values()) {
+      assertTrue(net.tfminecraft.denareconomy.drop.PlacedStone.isTracked(drop.getBlock()));
+      assertEquals(.06, drop.getChance());
+      for (int i = 0; i < 200; i++) {
+        double amount = drop.getAmount();
+        assertTrue(amount >= .3 && amount <= .6, () -> "amount " + amount);
+      }
+    }
+  }
+
+  @Test
   void coinConfigurationReloadsSortsAndFindsWithdrawableCentValues() throws Exception {
     new CoinLoader()
         .loadCoins(

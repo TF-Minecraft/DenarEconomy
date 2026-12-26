@@ -9,6 +9,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
 import net.tfminecraft.denareconomy.accounts.OfflineModifier;
+import net.tfminecraft.denareconomy.drop.PlacedStone;
 import net.tfminecraft.denareconomy.estate.EstateSupport;
 import net.tfminecraft.denareconomy.ledger.AccountIds;
 import net.tfminecraft.denareconomy.ledger.LegacyMigration;
@@ -92,6 +93,7 @@ public class DenarEconomy extends JavaPlugin {
 	public void registerListeners() {
 		getServer().getPluginManager().registerEvents(playerManager, this);
 		getServer().getPluginManager().registerEvents(moneyManager, this);
+		getServer().getPluginManager().registerEvents(new PlacedStone(), this);
 	}
 	public void createFolders() {
 		if (!getDataFolder().exists()) getDataFolder().mkdir();
