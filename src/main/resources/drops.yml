@@ -1,6 +1,6 @@
 fortune-strength: 0.33
 
-# Stone, deepslate, andesite, diorite, granite and tuff only pay where nobody placed them.
+# Stone, andesite, diorite, granite, tuff (and deepslate, if added) only pay where nobody placed them.
 stone:
   chance: 0.06
   amount: 0.3-0.6

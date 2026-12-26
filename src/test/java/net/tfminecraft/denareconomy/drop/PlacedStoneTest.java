@@ -86,6 +86,15 @@ class PlacedStoneTest {
   }
 
   @Test
+  void aPermissionProbeAgainstExistingStoneDoesNotMarkIt() {
+    Block natural = set(0, 5, 0, Material.STONE);
+    BlockPlaceEvent probe = placement(natural);
+    when(probe.getBlockReplacedState().getType()).thenReturn(Material.STONE);
+    call(probe, false);
+    assertFalse(PlacedStone.isPlaced(natural));
+  }
+
+  @Test
   void breaksAndExplosionsThatMayBeFakedOrRolledBackKeepTheMark() {
     Block block = place(0, 5, 0, Material.ANDESITE);
     call(new BlockBreakEvent(block, mock(Player.class)), false);
@@ -119,6 +128,13 @@ class PlacedStoneTest {
     assertFalse(PlacedStone.isPlaced(block));
     call(new EntityChangeBlockEvent(debris, block, Material.TUFF.createBlockData()), false);
     assertTrue(PlacedStone.isPlaced(block));
+  }
+
+  @Test
+  void otherBlocksOnAPistonAreIgnored() {
+    Block dirt = set(0, 5, 0, Material.DIRT);
+    call(new BlockPistonExtendEvent(dirt, List.of(dirt), BlockFace.EAST), false);
+    assertTrue(dirt.getChunk().getPersistentDataContainer().isEmpty());
   }
 
   @Test

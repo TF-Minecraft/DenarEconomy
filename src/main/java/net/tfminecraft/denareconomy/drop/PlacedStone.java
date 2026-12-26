@@ -47,7 +47,11 @@ public class PlacedStone implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlace(BlockPlaceEvent event) {
-        if (isTracked(event.getBlockPlaced().getType())) mark(event.getBlockPlaced(), true);
+        Material type = event.getBlockPlaced().getType();
+        // Other plugins ask "may I build here?" with a placement of the block that is already there.
+        if (isTracked(type) && event.getBlockReplacedState().getType() != type) {
+            mark(event.getBlockPlaced(), true);
+        }
     }
 
     /** Debris of an explosion lands as a new block, wherever it was thrown from. */

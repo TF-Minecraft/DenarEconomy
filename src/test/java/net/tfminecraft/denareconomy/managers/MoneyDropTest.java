@@ -28,6 +28,7 @@ import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockState;
 import org.bukkit.block.data.Ageable;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Item;
@@ -319,6 +320,7 @@ class MoneyDropTest {
       configuredDrop(type, 1);
       BlockPlaceEvent placement = mock(BlockPlaceEvent.class);
       when(placement.getBlockPlaced()).thenReturn(block);
+      when(placement.getBlockReplacedState()).thenReturn(mock(BlockState.class));
       new PlacedStone().onPlace(placement);
       var tasks = schedule(() -> money.breakBlock(new BlockBreakEvent(block, player)));
       assertEquals(type == Material.OAK_LOG ? 1 : 0, tasks.size());
