@@ -80,10 +80,20 @@ public class PlacedStone implements Listener {
         clearGrowth(event.getBlocks());
     }
 
+    /** Bone-mealed kelp, grass and ferns change material but are still the planted block. */
+    private static Material plant(Material type) {
+        return switch (type) {
+            case KELP_PLANT -> Material.KELP;
+            case TALL_GRASS -> Material.SHORT_GRASS;
+            case LARGE_FERN -> Material.FERN;
+            default -> type;
+        };
+    }
+
     private static void clearGrowth(Iterable<BlockState> growth) {
         for (BlockState state : growth) {
-            // A tracked block that only ages or changes shape is still the planted one.
-            if (isTracked(state.getType()) && !isTracked(state.getBlock().getType())) {
+            // A block that only ages is still the planted one.
+            if (isTracked(state.getType()) && plant(state.getBlock().getType()) != plant(state.getType())) {
                 mark(state.getBlock(), false);
             }
         }

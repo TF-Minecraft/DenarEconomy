@@ -193,6 +193,35 @@ class PlacedStoneTest {
   }
 
   @Test
+  void bonemealedPlantsStayPlacedAndATreeReplacesAPlacedSapling() {
+    var drops = net.tfminecraft.denareconomy.loaders.DropLoader.get();
+    var before = new java.util.HashMap<>(drops);
+    try {
+      for (Material type : List.of(Material.KELP, Material.KELP_PLANT, Material.SHORT_GRASS, Material.TALL_GRASS,
+          Material.FERN, Material.LARGE_FERN, Material.OAK_SAPLING, Material.OAK_LOG)) {
+        drops.put(type, mock(Drop.class));
+      }
+      assertTrue(placedAfterGrowth(Material.KELP, Material.KELP_PLANT));
+      assertTrue(placedAfterGrowth(Material.SHORT_GRASS, Material.TALL_GRASS));
+      assertTrue(placedAfterGrowth(Material.FERN, Material.LARGE_FERN));
+      assertFalse(placedAfterGrowth(Material.OAK_SAPLING, Material.OAK_LOG));
+    } finally {
+      drops.clear();
+      drops.putAll(before);
+    }
+  }
+
+  private boolean placedAfterGrowth(Material planted, Material grown) {
+    Block block = place(4, 80, 0, planted);
+    var state = mock(BlockState.class);
+    when(state.getBlock()).thenReturn(block);
+    when(state.getType()).thenReturn(grown);
+    new PlacedStone().onGrow(new org.bukkit.event.block.BlockGrowEvent(block, state));
+    block.setType(grown);
+    return PlacedStone.isPlaced(block);
+  }
+
+  @Test
   void aBlockThatBreaksOnAPistonDoesNotTouchTheNextMark() {
     Block next = place(3, 70, 0, Material.TUFF);
     Block broken = mock(Block.class);
