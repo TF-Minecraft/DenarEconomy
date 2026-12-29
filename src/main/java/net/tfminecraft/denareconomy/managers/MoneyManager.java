@@ -494,7 +494,7 @@ public class MoneyManager implements Listener{
 		Drop drop = DropLoader.getByBlock(b.getType());
 		if(drop == null) return;
 
-		// Mined stone pays once: not when somebody put it there, not when the break is refused.
+		// A non-crop block pays once: not when somebody put it there, not when the break is refused.
 		boolean mined = PlacedStone.isTracked(b.getType());
 		if (mined && PlacedStone.isPlaced(b)) return;
 

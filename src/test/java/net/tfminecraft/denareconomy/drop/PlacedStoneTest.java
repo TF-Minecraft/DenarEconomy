@@ -78,7 +78,7 @@ class PlacedStoneTest {
 
   @Test
   void otherBlocksAndRefusedPlacementsLeaveNoMark() {
-    assertFalse(PlacedStone.isPlaced(place(0, 5, 0, Material.OAK_LOG)));
+    assertFalse(PlacedStone.isPlaced(place(0, 5, 0, Material.DIRT)));
     BlockPlaceEvent refused = placement(set(1, 5, 0, Material.STONE));
     call(refused, true);
     assertFalse(PlacedStone.isPlaced(refused.getBlock()));
@@ -119,6 +119,120 @@ class PlacedStoneTest {
   }
 
   @Test
+  void configuredWoodSurvivesDeniedBuildsAndClearsOnlyForRealGrowth() {
+    var drops = net.tfminecraft.denareconomy.loaders.DropLoader.get();
+    var previous = drops.put(Material.OAK_LOG, mock(Drop.class));
+    try {
+      Block block = place(2, 50, 0, Material.OAK_LOG);
+      assertTrue(PlacedStone.isPlaced(block));
+      var state = mock(BlockState.class);
+      when(state.getBlock()).thenReturn(block);
+      when(state.getType()).thenReturn(Material.OAK_LOG);
+      var tree = mock(org.bukkit.event.world.StructureGrowEvent.class);
+      when(tree.getBlocks()).thenReturn(List.of(state));
+      var tracker = new PlacedStone();
+      tracker.onTree(tree);
+      assertTrue(PlacedStone.isPlaced(block));
+      block.setType(Material.AIR);
+      when(tree.isFromBonemeal()).thenReturn(true);
+      tracker.onTree(tree);
+      block.setType(Material.OAK_LOG);
+      assertTrue(PlacedStone.isPlaced(block));
+      block.setType(Material.AIR);
+      var fertilize = mock(org.bukkit.event.block.BlockFertilizeEvent.class);
+      when(fertilize.getBlocks()).thenReturn(List.of(state));
+      tracker.onFertilize(fertilize);
+      block.setType(Material.OAK_LOG);
+      assertFalse(PlacedStone.isPlaced(block));
+      var denied = placement(block);
+      denied.setBuild(false);
+      tracker.onPlace(denied);
+      assertFalse(PlacedStone.isPlaced(block));
+      when(state.getType()).thenReturn(Material.DIRT);
+      tracker.onFertilize(fertilize);
+      assertFalse(PlacedStone.isTracked(null));
+      for (Material crop : List.of(Material.WHEAT, Material.POTATOES, Material.CARROTS, Material.BEETROOTS)) {
+        assertFalse(PlacedStone.isTracked(crop));
+      }
+    } finally {
+      if (previous == null) drops.remove(Material.OAK_LOG);
+      else drops.put(Material.OAK_LOG, previous);
+    }
+  }
+
+  @Test
+  void regrownBlocksAreNaturalAndBothHalvesOfATallPlacementAreMarked() {
+    Block lower = place(2, 60, 0, Material.TUFF);
+    var state = mock(BlockState.class);
+    when(state.getBlock()).thenReturn(lower);
+    when(state.getType()).thenReturn(Material.TUFF);
+    var tracker = new PlacedStone();
+    tracker.onGrow(new org.bukkit.event.block.BlockGrowEvent(lower, state));
+    assertTrue(PlacedStone.isPlaced(lower), "Aging keeps the mark");
+    lower.setType(Material.AIR);
+    tracker.onGrow(new org.bukkit.event.block.BlockGrowEvent(lower, state));
+    lower.setType(Material.TUFF);
+    assertFalse(PlacedStone.isPlaced(lower));
+
+    Block upper = set(2, 61, 0, Material.TUFF);
+    var upperState = mock(BlockState.class);
+    when(upperState.getBlock()).thenReturn(upper);
+    var tall = mock(org.bukkit.event.block.BlockMultiPlaceEvent.class);
+    when(tall.canBuild()).thenReturn(true);
+    when(tall.getBlockPlaced()).thenReturn(lower);
+    when(tall.getReplacedBlockStates()).thenReturn(List.of(state, upperState));
+    tracker.onPlace(tall);
+    assertTrue(PlacedStone.isPlaced(lower));
+    assertTrue(PlacedStone.isPlaced(upper));
+
+    upper.setType(Material.WATER);
+    when(upperState.getType()).thenReturn(Material.TUFF);
+    tracker.onSpread(new org.bukkit.event.block.BlockSpreadEvent(upper, lower, upperState));
+    upper.setType(Material.TUFF);
+    assertFalse(PlacedStone.isPlaced(upper));
+  }
+
+  @Test
+  void bonemealedPlantsStayPlacedAndATreeReplacesAPlacedSapling() {
+    var drops = net.tfminecraft.denareconomy.loaders.DropLoader.get();
+    var before = new java.util.HashMap<>(drops);
+    try {
+      for (Material type : List.of(Material.KELP, Material.KELP_PLANT, Material.SHORT_GRASS, Material.TALL_GRASS,
+          Material.FERN, Material.LARGE_FERN, Material.OAK_SAPLING, Material.OAK_LOG)) {
+        drops.put(type, mock(Drop.class));
+      }
+      assertTrue(placedAfterGrowth(Material.KELP, Material.KELP_PLANT));
+      assertTrue(placedAfterGrowth(Material.SHORT_GRASS, Material.TALL_GRASS));
+      assertTrue(placedAfterGrowth(Material.FERN, Material.LARGE_FERN));
+      assertFalse(placedAfterGrowth(Material.OAK_SAPLING, Material.OAK_LOG));
+    } finally {
+      drops.clear();
+      drops.putAll(before);
+    }
+  }
+
+  private boolean placedAfterGrowth(Material planted, Material grown) {
+    Block block = place(4, 80, 0, planted);
+    var state = mock(BlockState.class);
+    when(state.getBlock()).thenReturn(block);
+    when(state.getType()).thenReturn(grown);
+    new PlacedStone().onGrow(new org.bukkit.event.block.BlockGrowEvent(block, state));
+    block.setType(grown);
+    return PlacedStone.isPlaced(block);
+  }
+
+  @Test
+  void aBlockThatBreaksOnAPistonDoesNotTouchTheNextMark() {
+    Block next = place(3, 70, 0, Material.TUFF);
+    Block broken = mock(Block.class);
+    when(broken.getType()).thenReturn(Material.TUFF);
+    when(broken.getPistonMoveReaction()).thenReturn(org.bukkit.block.PistonMoveReaction.BREAK);
+    when(broken.getRelative(BlockFace.EAST)).thenReturn(next);
+    new PlacedStone().onExtend(new BlockPistonExtendEvent(broken, List.of(broken), BlockFace.EAST));
+    assertTrue(PlacedStone.isPlaced(next));
+  }
+
+  @Test
   void landedDebrisCountsAsPlaced() {
     Block block = set(0, 5, 0, Material.TUFF);
     FallingBlock debris = mock(FallingBlock.class);
@@ -144,7 +258,7 @@ class PlacedStoneTest {
     Block second = set(15, 5, 0, Material.DIORITE);
     Block third = place(16, 5, 0, Material.STONE);
     third.setType(Material.AIR);
-    var push = new BlockPistonExtendEvent(first, List.of(first, second), BlockFace.EAST);
+    var push = new BlockPistonExtendEvent(first, List.of(movable(first), movable(second)), BlockFace.EAST);
     call(push, true);
     assertTrue(PlacedStone.isPlaced(first));
     assertFalse(PlacedStone.isPlaced(second));
@@ -157,11 +271,18 @@ class PlacedStoneTest {
     assertFalse(PlacedStone.isPlaced(third));
 
     // Pulled back in the direction of movement, as Paper reports it.
-    call(new BlockPistonRetractEvent(first, List.of(second, third), BlockFace.WEST), false);
+    call(new BlockPistonRetractEvent(first, List.of(movable(second), movable(third)), BlockFace.WEST), false);
     first.setType(Material.GRANITE);
     second.setType(Material.DIORITE);
     assertTrue(PlacedStone.isPlaced(first));
     assertFalse(PlacedStone.isPlaced(second));
+  }
+
+  /** MockBukkit has no piston reactions. */
+  private static Block movable(Block block) {
+    Block moved = spy(block);
+    doReturn(org.bukkit.block.PistonMoveReaction.MOVE).when(moved).getPistonMoveReaction();
+    return moved;
   }
 
   private Block set(int x, int y, int z, Material type) {
