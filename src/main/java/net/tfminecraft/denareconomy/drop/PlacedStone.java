@@ -3,20 +3,25 @@ package net.tfminecraft.denareconomy.drop;
 import java.util.BitSet;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.block.Block;
+import org.bukkit.block.PistonMoveReaction;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockFormEvent;
+import org.bukkit.event.block.BlockGrowEvent;
+import org.bukkit.event.block.BlockMultiPlaceEvent;
 import org.bukkit.event.block.BlockPistonEvent;
 import org.bukkit.event.block.BlockPistonExtendEvent;
 import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.block.BlockSpreadEvent;
 import org.bukkit.event.entity.EntityChangeBlockEvent;
 import org.bukkit.event.block.BlockFertilizeEvent;
 import org.bukkit.event.world.StructureGrowEvent;
@@ -56,8 +61,11 @@ public class PlacedStone implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlace(BlockPlaceEvent event) {
         Material type = event.getBlockPlaced().getType();
-        // Other plugins ask "may I build here?" with a placement of the block that is already there.
-        if (event.canBuild() && isTracked(type) && event.getBlockReplacedState().getType() != type) {
+        if (!event.canBuild() || !isTracked(type)) return;
+        if (event instanceof BlockMultiPlaceEvent multi) {
+            for (BlockState half : multi.getReplacedBlockStates()) mark(half.getBlock(), true);
+        } else if (event.getBlockReplacedState().getType() != type) {
+            // Other plugins ask "may I build here?" with a placement of the block that is already there.
             mark(event.getBlockPlaced(), true);
         }
     }
@@ -74,10 +82,22 @@ public class PlacedStone implements Listener {
 
     private static void clearGrowth(Iterable<BlockState> growth) {
         for (BlockState state : growth) {
-            if (isTracked(state.getType()) && state.getBlock().getType() != state.getType()) {
+            // A tracked block that only ages or changes shape is still the planted one.
+            if (isTracked(state.getType()) && !isTracked(state.getBlock().getType())) {
                 mark(state.getBlock(), false);
             }
         }
+    }
+
+    // Growing, spreading and forming each have their own handler list.
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onGrow(BlockGrowEvent event) {
+        clearGrowth(List.of(event.getNewState()));
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onSpread(BlockSpreadEvent event) {
+        clearGrowth(List.of(event.getNewState()));
     }
 
     /** Debris of an explosion lands as a new block, wherever it was thrown from. */
@@ -106,7 +126,8 @@ public class PlacedStone implements Listener {
         // Read everything first: a block often moves into the spot another one leaves.
         Map<Block, Boolean> arrivals = new LinkedHashMap<>();
         for (Block block : blocks) {
-            if (isTracked(block.getType())) {
+            // Paper also lists the blocks a piston breaks; those do not arrive anywhere.
+            if (isTracked(block.getType()) && block.getPistonMoveReaction() != PistonMoveReaction.BREAK) {
                 arrivals.put(block.getRelative(event.getDirection()), isPlaced(block));
             }
         }
