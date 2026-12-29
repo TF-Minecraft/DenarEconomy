@@ -18,18 +18,22 @@ import org.bukkit.event.block.BlockPistonExtendEvent;
 import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityChangeBlockEvent;
+import org.bukkit.event.block.BlockFertilizeEvent;
+import org.bukkit.event.world.StructureGrowEvent;
+import org.bukkit.block.BlockState;
+import net.tfminecraft.denareconomy.loaders.DropLoader;
 import org.bukkit.persistence.PersistentDataType;
 
 /**
- * Remembers which mined stone was put there by someone, so it pays no denars again.
+ * Remembers which reward block was put there by someone, so it pays no denars again.
  *
  * <p>The marks are one bit per block, at most 512 bytes per 16-block section, in the chunk's own
  * data: they are saved with the blocks they describe and never written on their own. Stone placed
  * before this existed has no mark and counts as natural.
  *
- * <p>A mark is only looked at while tracked stone is in that spot, so a mark left behind by a broken
+ * <p>A mark is only looked at while a tracked block is in that spot, so a mark left behind by a broken
  * or exploded block does no harm. It is deliberately not cleared there: a faked break event, or an
- * explosion that is rolled back, would turn placed stone into natural stone. Only stone that forms
+ * explosion that is rolled back, would turn placed stone into natural stone. Only a block that grows, forms
  * or is pushed into the spot replaces the mark.
  */
 public class PlacedStone implements Listener {
@@ -38,7 +42,11 @@ public class PlacedStone implements Listener {
             Material.ANDESITE, Material.DIORITE, Material.GRANITE, Material.TUFF);
 
     public static boolean isTracked(Material material) {
-        return TRACKED.contains(material);
+        if (material == null) return false;
+        return switch (material) {
+            case WHEAT, CARROTS, POTATOES, BEETROOTS -> false;
+            default -> TRACKED.contains(material) || DropLoader.getByBlock(material) != null;
+        };
     }
 
     public static boolean isPlaced(Block block) {
@@ -49,8 +57,26 @@ public class PlacedStone implements Listener {
     public void onPlace(BlockPlaceEvent event) {
         Material type = event.getBlockPlaced().getType();
         // Other plugins ask "may I build here?" with a placement of the block that is already there.
-        if (isTracked(type) && event.getBlockReplacedState().getType() != type) {
+        if (event.canBuild() && isTracked(type) && event.getBlockReplacedState().getType() != type) {
             mark(event.getBlockPlaced(), true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTree(StructureGrowEvent event) {
+        if (!event.isFromBonemeal()) clearGrowth(event.getBlocks());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onFertilize(BlockFertilizeEvent event) {
+        clearGrowth(event.getBlocks());
+    }
+
+    private static void clearGrowth(Iterable<BlockState> growth) {
+        for (BlockState state : growth) {
+            if (isTracked(state.getType()) && state.getBlock().getType() != state.getType()) {
+                mark(state.getBlock(), false);
+            }
         }
     }
 

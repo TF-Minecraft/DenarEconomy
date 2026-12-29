@@ -78,7 +78,7 @@ class PlacedStoneTest {
 
   @Test
   void otherBlocksAndRefusedPlacementsLeaveNoMark() {
-    assertFalse(PlacedStone.isPlaced(place(0, 5, 0, Material.OAK_LOG)));
+    assertFalse(PlacedStone.isPlaced(place(0, 5, 0, Material.DIRT)));
     BlockPlaceEvent refused = placement(set(1, 5, 0, Material.STONE));
     call(refused, true);
     assertFalse(PlacedStone.isPlaced(refused.getBlock()));
@@ -116,6 +116,48 @@ class PlacedStoneTest {
     call(formed(block, Material.STONE), false);
     assertFalse(PlacedStone.isPlaced(block));
     assertTrue(block.getChunk().getPersistentDataContainer().isEmpty(), "An empty section is dropped");
+  }
+
+  @Test
+  void configuredWoodSurvivesDeniedBuildsAndClearsOnlyForRealGrowth() {
+    var drops = net.tfminecraft.denareconomy.loaders.DropLoader.get();
+    var previous = drops.put(Material.OAK_LOG, mock(Drop.class));
+    try {
+      Block block = place(2, 50, 0, Material.OAK_LOG);
+      assertTrue(PlacedStone.isPlaced(block));
+      var state = mock(BlockState.class);
+      when(state.getBlock()).thenReturn(block);
+      when(state.getType()).thenReturn(Material.OAK_LOG);
+      var tree = mock(org.bukkit.event.world.StructureGrowEvent.class);
+      when(tree.getBlocks()).thenReturn(List.of(state));
+      var tracker = new PlacedStone();
+      tracker.onTree(tree);
+      assertTrue(PlacedStone.isPlaced(block));
+      block.setType(Material.AIR);
+      when(tree.isFromBonemeal()).thenReturn(true);
+      tracker.onTree(tree);
+      block.setType(Material.OAK_LOG);
+      assertTrue(PlacedStone.isPlaced(block));
+      block.setType(Material.AIR);
+      var fertilize = mock(org.bukkit.event.block.BlockFertilizeEvent.class);
+      when(fertilize.getBlocks()).thenReturn(List.of(state));
+      tracker.onFertilize(fertilize);
+      block.setType(Material.OAK_LOG);
+      assertFalse(PlacedStone.isPlaced(block));
+      var denied = placement(block);
+      denied.setBuild(false);
+      tracker.onPlace(denied);
+      assertFalse(PlacedStone.isPlaced(block));
+      when(state.getType()).thenReturn(Material.DIRT);
+      tracker.onFertilize(fertilize);
+      assertFalse(PlacedStone.isTracked(null));
+      for (Material crop : List.of(Material.WHEAT, Material.POTATOES, Material.CARROTS, Material.BEETROOTS)) {
+        assertFalse(PlacedStone.isTracked(crop));
+      }
+    } finally {
+      if (previous == null) drops.remove(Material.OAK_LOG);
+      else drops.put(Material.OAK_LOG, previous);
+    }
   }
 
   @Test

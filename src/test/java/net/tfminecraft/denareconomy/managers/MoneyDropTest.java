@@ -311,7 +311,7 @@ class MoneyDropTest {
   }
 
   @Test
-  void placedStoneNeverPaysButPlacedLogsStillDo() {
+  void placedStoneAndLogsNeverPay() {
     doNothing().when(money).dropItems(any(), any(), anyDouble());
     for (Material type : List.of(Material.ANDESITE, Material.OAK_LOG)) {
       World real = MockBukkit.getMock().addSimpleWorld(type.name());
@@ -320,10 +320,11 @@ class MoneyDropTest {
       configuredDrop(type, 1);
       BlockPlaceEvent placement = mock(BlockPlaceEvent.class);
       when(placement.getBlockPlaced()).thenReturn(block);
+      when(placement.canBuild()).thenReturn(true);
       when(placement.getBlockReplacedState()).thenReturn(mock(BlockState.class));
       new PlacedStone().onPlace(placement);
       var tasks = schedule(() -> money.breakBlock(new BlockBreakEvent(block, player)));
-      assertEquals(type == Material.OAK_LOG ? 1 : 0, tasks.size());
+      assertEquals(0, tasks.size());
     }
   }
 
